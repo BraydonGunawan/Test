@@ -1,0 +1,260 @@
+"""Rushing and hesitating look the same to a clock and are opposite to a musician.
+
+Playing steadily a little fast is a **ramp**: every interval is slightly short,
+the offset grows note after note, and reporting it is the entire product.
+Hesitating is a **step**: one or two intervals are much too long and then the
+pulse resumes.
+
+The app measured every note from the first note of the take, so it could not
+tell them apart. A take that held bar 8 a beat too long was reported as:
+
+    m8 +29%  m9 +99%  m10 +100%  m11 +99%  m12 +100%  m13 +99%  m14 +100%  m15 +99%
+
+Eight bars named in a performance where one bar was long and the rest was
+perfect. Asked what the app should say, the user chose "one bar dragged —
+measure against your own pulse".
+
+These tests run on offset series directly rather than audio. The question is
+what the reference does, and a detector in the middle would only add noise to
+it; `test_varied_rhythm.py` covers the same cases end to end.
+"""
+
+from __future__ import annotations
+
+import numpy as np
+import pytest
+
+from app.services.alignment import pulse_anchors as _pulse_anchors
+
+BEAT_S = 1.0
+
+
+def _deltas(offsets: list[float]) -> np.ndarray:
+    """Milliseconds of drift per note, as `compute_deltas` would report them."""
+    series = np.array(offsets, dtype=float)
+    return (series - _pulse_anchors(series, BEAT_S)) * 1000.0
+
+
+def _steady(rate_s: float, notes: int = 20) -> list[float]:
+    return list(np.cumsum([0.0] + [rate_s] * (notes - 1)))
+
+
+@pytest.mark.parametrize("rate_ms", [-8, -30, 50, 120])
+def test_playing_steadily_off_the_beat_still_accumulates(rate_ms: int) -> None:
+    """The thing that must not be lost.
+
+    The rushing fixture drifts 8 ms a beat and is *called* a rushing clip. Any
+    reference that measures a note against only its neighbour reports that as
+    steady, which is why this is not simply interval timing.
+    """
+    deltas = _deltas(_steady(rate_ms / 1000.0))
+
+    assert deltas[0] == pytest.approx(0.0)
+    assert deltas[-1] == pytest.approx(rate_ms * 19, abs=1e-6), (
+        "a steady drift was absorbed instead of reported"
+    )
+    # Monotone: the whole point is that it grows.
+    assert np.all(np.diff(deltas) * np.sign(rate_ms) > 0)
+
+
+def test_a_take_played_exactly_reads_as_exact() -> None:
+    assert np.all(_deltas([0.0] * 20) == 0.0)
+
+
+def test_one_pause_is_reported_where_it_happened_and_nowhere_else() -> None:
+    """A musician who stops for a third of a second and carries on has not
+    dragged the rest of the piece."""
+    deltas = _deltas([0.0] * 6 + [0.30] * 14)
+
+    assert deltas[6] == pytest.approx(300.0)
+    assert np.all(deltas[7:] == 0.0), "the bars after the pause were still blamed"
+    assert np.all(deltas[:6] == 0.0)
+
+
+def test_a_bar_played_slowly_is_dragging_and_says_so() -> None:
+    """The other half, and the reason the reference re-anchors after a *run*.
+
+    Four stretched intervals in a row is a bar played slow, not four separate
+    hesitations. Absorbing them one at a time would report the bar as clean,
+    which is the opposite mistake to the one being fixed.
+    """
+    offsets = list(np.cumsum([0.0] * 5 + [0.2] * 4 + [0.0] * 11))
+    deltas = _deltas(offsets)
+
+    assert list(deltas[5:9]) == pytest.approx([200.0, 400.0, 600.0, 800.0])
+    assert np.all(deltas[9:] == 0.0), "the bars after the slow one were blamed"
+
+
+def test_rushing_resumes_from_where_the_musician_actually_is() -> None:
+    """The case that decides whether this is a reference or a filter.
+
+    Someone rushing, who stops, and who then carries on rushing: the pause
+    belongs to its own note, and the rushing on either side of it is still
+    rushing. Nothing here may quietly swallow the second half.
+    """
+    offsets = list(np.cumsum([0.0] + [-0.03] * 5 + [0.35] + [-0.03] * 13))
+    deltas = _deltas(offsets)
+
+    assert list(deltas[:6]) == pytest.approx([0, -30, -60, -90, -120, -150])
+    assert deltas[6] == pytest.approx(200.0), "the pause itself"
+    assert list(deltas[7:11]) == pytest.approx([-30, -60, -90, -120]), (
+        "the rushing after the pause was lost"
+    )
+
+
+def test_a_take_that_accelerates_is_not_mistaken_for_a_sequence_of_steps() -> None:
+    """Getting faster and faster is a curve, and every point of it is real."""
+    offsets = list(np.cumsum([0.0] + [-0.005 * i for i in range(1, 20)]))
+    deltas = _deltas(offsets)
+
+    assert np.all(np.diff(deltas) < 0), "an accelerating take was flattened"
+    assert deltas[-1] < -800
+
+
+def test_a_perfect_take_does_not_read_as_all_disturbance() -> None:
+    """Why there is a floor as well as a multiple of the spread.
+
+    A take played to machine precision has a median deviation of zero, so a
+    pure multiple would make the threshold zero and *every* interval a
+    disturbance. Ordinary human unevenness must sit under it too.
+    """
+    rng = np.random.default_rng(4)
+    jitter = rng.normal(0, 0.012, 40)  # ±12 ms, a good player
+    deltas = _deltas(list(np.cumsum(jitter)))
+
+    # Nothing re-anchored: the deltas are the running sum, untouched.
+    assert deltas == pytest.approx(np.cumsum(jitter) * 1000.0 - jitter[0] * 1000.0)
+
+
+def test_an_empty_take_does_not_raise() -> None:
+    assert _pulse_anchors(np.array([]), BEAT_S).size == 0
+
+
+class TestConfidenceAsksTheSameQuestionAsTheVerdict:
+    """Quality has to read a take the way the verdict does.
+
+    Once the verdict measured against the musician's pulse, a take with a
+    hesitation was analysed *correctly* — every note matched, the two disturbed
+    bars named exactly — and then labelled "results may be inaccurate", because
+    the residuals were still fitted with one straight line across a genuine
+    step. It scored 0.592, under `warn_quality`.
+
+    Making the residuals pulse-relative fixes that, and the obvious worry is
+    that it also makes a wrong piece look fine. It does not, and not by luck:
+    a wrong piece has an enormous spread of interval errors, so its own
+    disturbance threshold is enormous, so nothing is absorbed.
+    """
+
+    BPM = 72.0
+
+    @staticmethod
+    def _score(measures: int = 5) -> object:
+        from app.services.score_schema import Measure, Note, ScoreJson
+
+        return ScoreJson(
+            clef="bass",
+            time_signature="4/4",
+            ocr_confidence=0.9,
+            measures=[
+                Measure(
+                    measure_number=m + 1,
+                    notes=[Note(pitch="E2", duration="eighth")] * 8,
+                )
+                for m in range(measures)
+            ],
+        )
+
+    def _expected(self) -> np.ndarray:
+        from app.services.alignment import build_timeline
+
+        return build_timeline(self._score(), self.BPM).onsets
+
+    def _quality(self, detected: np.ndarray) -> float:
+        from app.services.alignment import align_dtw
+
+        return align_dtw(
+            detected - detected[0], self._expected(), target_bpm=self.BPM
+        ).quality
+
+    def test_a_take_with_one_hesitation_is_not_flagged_inaccurate(self) -> None:
+        """Against `warn_quality`, which is the line the screen actually draws.
+
+        Not against a round number: two notes are lost at the discontinuity, so
+        coverage caps this below 1.0 however good the timing is. What matters
+        is that the musician is not told to distrust a reading that named their
+        hesitation exactly.
+        """
+        from app.services.audio_config import load_audio_config
+
+        expected = self._expected()
+        held = expected.copy()
+        held[20:] += 0.8  # a beat lost at note 20, then the pulse resumes
+
+        assert self._quality(held) > load_audio_config().alignment.warn_quality
+
+    def test_a_steadily_rushing_take_is_still_trusted(self) -> None:
+        """It always was. This is here so a change to the anchor rule that
+        broke it would be caught by the confidence tests as well."""
+        expected = self._expected()
+        rushed = np.cumsum(
+            np.concatenate([[0.0], np.diff(expected) * 0.94])
+        )
+        assert self._quality(rushed) > 0.9
+
+    def test_half_a_take_is_reported_with_a_caveat_not_refused(self) -> None:
+        """The documented contract, and it did not move.
+
+        A take of the first twenty notes maps to written notes 0–19 — the right
+        ones — and scores 0.500: under `warn_quality` so the screen says the
+        numbers may be inaccurate, over `broken_quality` so what *was* played
+        is still analysed. Both are correct and this test exists because an
+        earlier draft of it asserted the take should be refused, which would
+        have thrown away a real practice session.
+        """
+        expected = self._expected()
+        detected = expected[: expected.size // 2]
+
+        from app.services.alignment import align_dtw
+
+        result = align_dtw(detected - detected[0], expected, target_bpm=self.BPM)
+
+        assert max(e for _, e in result.mapping) <= 21
+        assert 0.4 < result.quality < 0.7
+
+    @pytest.mark.parametrize(
+        "name",
+        ["every other note", "last third", "a rhythm of its own"],
+    )
+    def test_the_takes_that_must_be_refused_still_are(self, name: str) -> None:
+        expected = self._expected()
+        detected = {
+            "first half": expected[: expected.size // 2],
+            "every other note": expected[::2],
+            "last third": expected[2 * expected.size // 3 :],
+            "a rhythm of its own": np.concatenate(
+                [
+                    [0.0],
+                    np.cumsum(
+                        np.array([0.55, 0.28] * expected.size)[: expected.size - 1]
+                    ),
+                ]
+            ),
+        }[name]
+
+        assert self._quality(detected) < 0.4
+
+    def test_noise_is_refused_across_seeds(self) -> None:
+        expected = self._expected()
+        qualities = np.array(
+            [
+                self._quality(
+                    np.sort(
+                        np.random.default_rng(seed).uniform(
+                            0, float(expected[-1]), expected.size
+                        )
+                    )
+                )
+                for seed in range(60)
+            ]
+        )
+        assert int((qualities > 0.4).sum()) <= 2

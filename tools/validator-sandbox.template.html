@@ -1,0 +1,419 @@
+<title>Beat-Sum Validator</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Newsreader:opsz,wght@6..72,400;6..72,500&family=IBM+Plex+Mono:wght@400;500&family=Inter:wght@400;500;600&display=swap">
+<style>
+  :root {
+    --ground: #F7F2E9;  --panel: #FFFFFF;  --ink: #14110E;
+    --muted: #5C564D;   --faint: #756E63;  --rule: #E6E2DA;
+    --ok: #2F6B4F;      --bad: #A33A2A;    --unknown: #8A8378;  --gold: #9A7B4F;
+    --serif: 'Newsreader', Georgia, serif;
+    --sans: 'Inter', system-ui, sans-serif;
+    --mono: 'IBM Plex Mono', ui-monospace, monospace;
+  }
+  :root:not([data-theme="light"]) { }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --ground: #17150F; --panel: #201D16; --ink: #F2EDE2; --muted: #B5AC9C;
+      --faint: #8F877A;  --rule: #322D24;  --ok: #6FBF92; --bad: #E08A76;
+      --unknown: #8F877A; --gold: #C9A46A;
+    }
+  }
+  :root[data-theme="dark"] {
+    --ground: #17150F; --panel: #201D16; --ink: #F2EDE2; --muted: #B5AC9C;
+    --faint: #8F877A;  --rule: #322D24;  --ok: #6FBF92; --bad: #E08A76;
+    --unknown: #8F877A; --gold: #C9A46A;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--ground); color: var(--ink);
+    font-family: var(--sans); line-height: 1.55;
+    padding: clamp(24px, 5vw, 56px);
+  }
+  .wrap { max-width: 940px; margin: 0 auto; display: flex; flex-direction: column; gap: 34px; }
+  h1 { font-family: var(--serif); font-weight: 400; font-size: clamp(30px, 5vw, 42px);
+       margin: 0; letter-spacing: -0.01em; text-wrap: balance; }
+  .lede { color: var(--muted); max-width: 62ch; margin: 0; }
+  .lede code { font-family: var(--mono); font-size: 0.88em; color: var(--ink); }
+  h2 { font-family: var(--sans); font-size: 12px; font-weight: 600; letter-spacing: 0.09em;
+       text-transform: uppercase; color: var(--faint); margin: 0 0 14px; }
+  .picker { display: flex; flex-wrap: wrap; gap: 8px; }
+  button {
+    font: inherit; font-size: 13px; padding: 8px 14px; border-radius: 7px;
+    border: 1px solid var(--rule); background: var(--panel); color: var(--ink);
+    cursor: pointer; min-height: 40px;
+  }
+  button:hover { border-color: var(--gold); }
+  button[aria-pressed="true"] { background: var(--ink); color: var(--ground); border-color: var(--ink); }
+  button:focus-visible { outline: 2px solid var(--gold); outline-offset: 2px; }
+  textarea {
+    width: 100%; min-height: 190px; font-family: var(--mono); font-size: 12.5px;
+    line-height: 1.6; padding: 14px; border-radius: 10px; border: 1px solid var(--rule);
+    background: var(--panel); color: var(--ink); resize: vertical;
+  }
+  textarea:focus-visible { outline: 2px solid var(--gold); outline-offset: 1px; }
+  .verdict { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap;
+             padding-bottom: 16px; border-bottom: 1px solid var(--rule); }
+  .headline { font-family: var(--serif); font-size: clamp(21px, 3.4vw, 27px); }
+  .meterline { font-size: 13px; color: var(--muted); font-family: var(--mono); }
+  table { width: 100%; border-collapse: collapse; font-size: 14px; }
+  th { text-align: left; font-size: 11px; letter-spacing: 0.07em; text-transform: uppercase;
+       color: var(--faint); font-weight: 600; padding: 0 10px 8px 0; }
+  td { padding: 9px 10px 9px 0; border-top: 1px solid var(--rule); vertical-align: top; }
+  td.num { font-family: var(--mono); font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .tag { display: inline-block; font-size: 11px; font-weight: 600; letter-spacing: 0.04em;
+         text-transform: uppercase; padding: 2px 7px; border-radius: 4px; border: 1px solid; }
+  .t-ok { color: var(--ok); border-color: var(--ok); }
+  .t-bad { color: var(--bad); border-color: var(--bad); }
+  .t-neutral { color: var(--unknown); border-color: var(--unknown); }
+  .bar { height: 5px; border-radius: 3px; background: var(--rule); overflow: hidden; min-width: 90px; }
+  .bar span { display: block; height: 100%; }
+  .retry { font-family: var(--mono); font-size: 12.5px; white-space: pre-wrap;
+           background: var(--panel); border: 1px solid var(--rule); border-left: 3px solid var(--gold);
+           padding: 14px 16px; border-radius: 0 8px 8px 0; overflow-x: auto; color: var(--muted); }
+  .scroll { overflow-x: auto; }
+  footer { font-size: 12.5px; color: var(--faint); border-top: 1px solid var(--rule);
+           padding-top: 18px; max-width: 68ch; }
+  footer code { font-family: var(--mono); }
+</style>
+
+<div class="wrap">
+  <header>
+    <h1>Does this transcription add up?</h1>
+    <p class="lede">The durations in a measure must sum to what the time signature holds.
+      No ground truth, no second model — just arithmetic, which is why it costs nothing to run
+      on every score. When the header is illegible the meter is recovered from the music itself.
+      This is the same logic as <code>backend/app/services/ocr/validate.py</code>; the parity
+      test <code>test_sandbox_parity.py</code> fails the build if the two ever disagree.</p>
+  </header>
+
+  <section>
+    <h2>A transcription to check</h2>
+    <div class="picker" id="picker"></div>
+  </section>
+
+  <section>
+    <h2>Score JSON — edit it and watch the verdict change</h2>
+    <textarea id="input" spellcheck="false" aria-label="Score JSON"></textarea>
+  </section>
+
+  <section id="out"></section>
+
+  <footer>
+    Beats are quarter-notes, matching <code>alignment.py</code>, so 6/8 is three beats and not six.
+    A first measure that comes up short is allowed — that is a pickup, not a mistake.
+    A meter is only inferred from the music when at least 60% of three or more measures agree,
+    because the most common of several different answers is not a majority.
+  </footer>
+</div>
+
+<script>
+// ---------------------------------------------------------------------------
+// A port of backend/app/services/ocr/validate.py. Kept deliberately literal —
+// same constant names, same order of checks — because the value of a sandbox
+// is that it behaves like the thing it stands for. test_sandbox_parity.py runs
+// both over the same cases and fails if they ever disagree.
+// ---------------------------------------------------------------------------
+// These five are substituted from the backend at build time by
+// tools/sandbox_shared.py — never edit them here. A hand-copied beat table is
+// how the triplet durations came to be scored as zero beats in one of the two
+// implementations while the parity test went on passing.
+const DURATION_BEATS = __DURATION_BEATS__;
+const TOLERANCE = __TOLERANCE__, MIN_AGREEMENT = __MIN_AGREEMENT__,
+      MIN_COVERAGE = __MIN_COVERAGE__, MIN_MEASURES_TO_INFER = __MIN_MEASURES_TO_INFER__;
+const DENSITY_MULTIPLE = __DENSITY_MULTIPLE__, DENSITY_MIN_NOTES = __DENSITY_MIN_NOTES__;
+const LENGTH_MULTIPLE = __LENGTH_MULTIPLE__;
+const TUPLET_NOTE = __TUPLET_NOTE__;
+
+function metersInForce(score) {
+  // One entry per measure: the quarter-note beats it is expected to hold.
+  // Mirrors `meters_in_force` in backend services/ocr/validate.py.
+  let running = beatsPerMeasure(score.time_signature);
+  return (score.measures ?? []).map((m) => {
+    if (m.time_signature !== null && m.time_signature !== undefined) {
+      running = beatsPerMeasure(m.time_signature);
+    }
+    return running;
+  });
+}
+
+function beatsPerMeasure(ts) {
+  if (!ts || ts === 'unknown') return null;
+  const m = /^(\d+)\/(\d+)$/.exec(String(ts).trim());
+  if (!m) return null;
+  const count = +m[1], unit = +m[2];
+  if (count <= 0 || unit <= 0) return null;
+  return count * (4 / unit);
+}
+
+function inferBeatsPerMeasure(sums) {
+  const votes = sums.filter((s) => s > 0);
+  if (votes.length < MIN_MEASURES_TO_INFER) return null;
+  const tally = new Map();
+  for (const v of votes) tally.set(v, (tally.get(v) ?? 0) + 1);
+  let winner = null, hits = -1;
+  for (const [value, count] of tally) {
+    if (count > hits || (count === hits && value < winner)) { winner = value; hits = count; }
+  }
+  // Two tests, because there are two ways to have no answer. See
+  // `infer_beats_per_measure` — a page with one clear winner among scattered
+  // singletons used to switch the whole beat check off.
+  let runnerUp = 0;
+  for (const [value, count] of tally) {
+    if (value !== winner && count > runnerUp) runnerUp = count;
+  }
+  if (hits / (hits + runnerUp) < MIN_AGREEMENT) return null;
+  if (hits / votes.length < MIN_COVERAGE) return null;
+  return winner;
+}
+
+// Ties, kept in step with `score_schema.read_ties` / `broken_ties`.
+//
+// A tie joins one pitch to itself; a curve between two different pitches is a
+// slur. Walked flat because a tie across a barline is the commonest kind, so
+// this cannot be decided a measure at a time.
+function brokenTiesByMeasure(score) {
+  const flat = [];
+  for (const m of score.measures ?? []) {
+    (m.notes ?? []).forEach((n, i) => flat.push([m.measure_number, i, n]));
+  }
+  const out = new Map();
+  flat.forEach(([measureNumber, , note], k) => {
+    if (!note.tied_to_next || note.pitch === 'rest') return;
+    const next = k + 1 < flat.length ? flat[k + 1][2] : null;
+    if (next !== null && next.pitch === note.pitch) return;
+    if (!out.has(measureNumber)) out.set(measureNumber, []);
+    out.get(measureNumber).push({ pitch: note.pitch, next_pitch: next === null ? null : next.pitch });
+  });
+  return out;
+}
+
+// Bracketed groups, kept in step with `score_schema.tuplet_faults`. Reported,
+// not repaired: the ratio is a check on the durations, never a source of them.
+// Bracketed groups, kept in step with `score_schema.tuplet_faults`.
+// A bracket scales each written value by normal/actual, so a stored duration
+// multiplied back by actual/normal must land on something a notehead writes.
+// This was a membership test against the four triplet names, which was right
+// while 3:2 was the only ratio the importer could read and called every
+// correctly-read duplet a fault once it could read more.
+const WRITTEN_BEATS = new Set(
+  Object.entries(DURATION_BEATS)
+    .filter(([name]) => !name.startsWith('triplet_'))
+    .map(([, b]) => Math.round(b * 1e6) / 1e6),
+);
+const TUPLET_ONLY_BEATS = new Set(
+  Object.values(DURATION_BEATS)
+    .map((b) => Math.round(b * 1e6) / 1e6)
+    .filter((b) => !WRITTEN_BEATS.has(b)),
+);
+const round6 = (x) => Math.round(x * 1e6) / 1e6;
+
+// A ratio that can turn a written value into one only a bracket produces.
+// 3:2 can; 2:3 and 4:3 scale by a dot, so they map written values onto written
+// values and leave nothing in the duration to see.
+function ratioLeavesAMark(actual, normal) {
+  return [...WRITTEN_BEATS].some((b) => TUPLET_ONLY_BEATS.has(round6((b * normal) / actual)));
+}
+
+function untupletsCleanly(duration, actual, normal) {
+  const beats = DURATION_BEATS[duration];
+  if (beats === undefined || actual <= 0 || normal <= 0) return false;
+  if (!WRITTEN_BEATS.has(round6((beats * actual) / normal))) return false;
+  return !(ratioLeavesAMark(actual, normal) && WRITTEN_BEATS.has(round6(beats)));
+}
+
+function tupletRatioIsWritable(actual, normal) {
+  return [...WRITTEN_BEATS].some((b) => {
+    const scaled = round6((b * normal) / actual);
+    return WRITTEN_BEATS.has(scaled) || TUPLET_ONLY_BEATS.has(scaled);
+  });
+}
+
+function tupletFaultsByMeasure(score) {
+  const out = new Map();
+  for (const m of score.measures ?? []) {
+    for (const t of m.tuplets ?? []) {
+      const notes = m.notes ?? [];
+      let reason = null;
+      if (t.end_note_index >= notes.length) reason = 'range';
+      else if (t.end_note_index - t.start_note_index + 1 !== t.actual_notes) reason = 'count';
+      else if (!tupletRatioIsWritable(t.actual_notes, t.normal_notes)) reason = 'unwritable';
+      else if (notes.slice(t.start_note_index, t.end_note_index + 1)
+                    .some((n) => !untupletsCleanly(n.duration, t.actual_notes, t.normal_notes)))
+        reason = 'durations';
+      if (reason === null) continue;
+      if (!out.has(m.measure_number)) out.set(m.measure_number, []);
+      out.get(m.measure_number).push({ reason });
+    }
+  }
+  return out;
+}
+
+function validateMeasures(score) {
+  const brokenTies = brokenTiesByMeasure(score);
+  const tupletFaults = tupletFaultsByMeasure(score);
+  const measures = score.measures ?? [];
+  const sums = measures.map((m) =>
+    (m.notes ?? []).reduce((t, n) => t + (DURATION_BEATS[n.duration] ?? 0), 0));
+  // The meter in force at each measure. A score carries one header time
+  // signature and the repertoire does not honour that: any measure may state a
+  // new one, and it holds until the next change. Mirrors `meters_in_force`.
+  const meters = metersInForce(score);
+  const stated = meters.length ? meters[0] : beatsPerMeasure(score.time_signature);
+  const inferred = meters.every((v) => v === null) ? inferBeatsPerMeasure(sums) : null;
+  const perMeasure = meters.map((v) => (v !== null ? v : inferred));
+  const meterInferred = stated === null && inferred !== null;
+
+  // Density, kept in step with DENSITY_MULTIPLE / DENSITY_MIN_NOTES.
+  //
+  // A bar of nothing but rests does not vote: the density is notes per beat,
+  // a rest is a note in this schema, and a bar of rest says nothing about how
+  // many notes a bar of this page holds. Measured on a two-page part: 7 of 16
+  // bars nothing but rests, median 0.50 against 1.00 without them, and an
+  // ordinary run of eight eighths flagged as three times its own page.
+  // `all`, not `any` — a bar of three quarters and a rest is music and votes.
+  const densities = measures
+    .map((m, i) => [m, perMeasure[i]])
+    .filter(([m, meter]) => (m.notes ?? []).length && meter)
+    .filter(([m]) => !(m.notes ?? []).every((n) => n.pitch === 'rest'))
+    .map(([m, meter]) => (m.notes ?? []).length / meter);
+  const sorted = [...densities].sort((a, b) => a - b);
+  const medianDensity = sorted.length
+    ? (sorted.length % 2 ? sorted[(sorted.length - 1) / 2]
+                         : (sorted[sorted.length / 2 - 1] + sorted[sorted.length / 2]) / 2)
+    : 0;
+  const densityLimit = DENSITY_MULTIPLE * medianDensity;
+
+  // A page with no readable metre is still evidence about itself: every bar of
+  // a piece holds the same number of beats. Bars of rest DO vote here, unlike
+  // the density median above — a bar of rest is exactly one bar long, which is
+  // the question. Kept in step with `validate.LENGTH_MULTIPLE`.
+  const lengths = sums.filter((_, i) => (measures[i].notes ?? []).length)
+                      .sort((a, b) => a - b);
+  const medianLength = lengths.length >= MIN_MEASURES_TO_INFER
+    ? (lengths.length % 2 ? lengths[(lengths.length - 1) / 2]
+                          : (lengths[lengths.length / 2 - 1] + lengths[lengths.length / 2]) / 2)
+    : 0;
+
+  return measures.map((m, i) => {
+    const actual = sums[i], count = (m.notes ?? []).length;
+    const expected = perMeasure[i];
+    const tooDense = Boolean(expected) && count >= DENSITY_MIN_NOTES && count / expected > densityLimit;
+    const adrift = expected === null && count > 0 && medianLength > 0
+      && (actual > LENGTH_MULTIPLE * medianLength || actual * LENGTH_MULTIPLE < medianLength);
+    let verdict;
+    if (count === 0) verdict = 'empty';
+    else if (expected === null) verdict = 'unverifiable';
+    else if (Math.abs(actual - expected) <= TOLERANCE) verdict = 'ok';
+    else if (i === 0 && actual < expected) verdict = 'pickup';
+    else verdict = actual < expected ? 'short' : 'long';
+    const number = m.measure_number ?? i + 1;
+    const ties = brokenTies.get(number) ?? [];
+    const worthReRead = ties.length > 0 || (tupletFaults.get(number) ?? []).length > 0
+                        || tooDense || adrift || ['short', 'long', 'empty'].includes(verdict);
+    return { measure_number: number, verdict,
+             expected_beats: expected, actual_beats: actual,
+             note_count: count, meter_inferred: meterInferred,
+             broken_ties: ties,
+             tuplet_faults: tupletFaults.get(number) ?? [],
+             too_dense: tooDense,
+             out_of_line: adrift,
+             unwritable_notes: m.unwritable_notes ?? 0,
+             // A clean beat sum must not hide any of these: four quarters can
+             // sum to exactly 4.0 with a slur written as a tie in the middle,
+             // and a 5:4 bracket approximated as triplets sums perfectly too.
+             // Notes the schema could not write are the newest and the flattest
+             // case of it: an unwritable tuplet keeps its length as rests, so
+             // the bar sums exactly and nothing else here can see the gap.
+             worth_a_re_read: worthReRead,
+             is_problem: worthReRead || (m.unwritable_notes ?? 0) > 0 };
+  });
+}
+
+function describeForRetry(findings) {
+  // `worth_a_re_read`, not `is_problem`: a bar holding a note this schema has
+  // no name for was read correctly, and a fresh look returns the same note.
+  const bad = findings.filter((f) => f.worth_a_re_read);
+  if (!bad.length) return '';
+  const line = (f) => f.verdict === 'empty'
+    ? `measure ${f.measure_number}: no notes`
+    : `measure ${f.measure_number}: ${f.actual_beats} beats, expected ${f.expected_beats} (${f.verdict})`;
+  return 'Your previous transcription does not add up. In these measures the note '
+    + 'durations do not sum to the time signature:\n'
+    + bad.map((f) => '  - ' + line(f)).join('\n')
+    + '\n\nRe-read only those measures against the image and correct the durations. '
+    + 'If a passage is a triplet or other tuplet, say so in notes_to_human and leave '
+    + 'your best approximation — ' + TUPLET_NOTE + '.';
+}
+
+// --- rendering -------------------------------------------------------------
+const FIXTURES = __FIXTURES__;
+const picker = document.getElementById('picker');
+const input = document.getElementById('input');
+const out = document.getElementById('out');
+
+const TAG = { ok: 't-ok', short: 't-bad', long: 't-bad', empty: 't-bad',
+              pickup: 't-neutral', unverifiable: 't-neutral' };
+
+function render() {
+  let score;
+  try { score = JSON.parse(input.value); }
+  catch (e) {
+    out.innerHTML = `<div class="verdict"><span class="headline">That isn’t valid JSON</span></div>
+      <p class="lede" style="margin-top:14px">${String(e.message).replace(/[<&]/g, '')}</p>`;
+    return;
+  }
+  const findings = validateMeasures(score);
+  if (!findings.length) {
+    out.innerHTML = `<div class="verdict"><span class="headline">No measures to check</span>
+      <span class="meterline">the transcription is empty</span></div>`;
+    return;
+  }
+  const bad = findings.filter((f) => f.is_problem);
+  const meter = findings[0].expected_beats;
+  const meterText = meter === null ? 'meter unknown, and the music does not agree on one'
+    : findings[0].meter_inferred ? `${meter} beats per measure — inferred from the music`
+    : `${meter} beats per measure — from the header (${score.time_signature})`;
+
+  const rows = findings.map((f) => {
+    const pct = meter ? Math.min(100, (f.actual_beats / meter) * 100) : 0;
+    const colour = f.is_problem ? 'var(--bad)' : f.verdict === 'ok' ? 'var(--ok)' : 'var(--unknown)';
+    return `<tr>
+      <td class="num">${f.measure_number}</td>
+      <td class="num">${f.actual_beats}${meter !== null ? ` / ${meter}` : ''}</td>
+      <td style="width:36%"><div class="bar"><span style="width:${pct}%;background:${colour}"></span></div></td>
+      <td class="num">${f.note_count}</td>
+      <td><span class="tag ${TAG[f.verdict]}">${f.verdict}</span></td>
+    </tr>`;
+  }).join('');
+
+  out.innerHTML = `
+    <div class="verdict">
+      <span class="headline">${bad.length === 0
+        ? 'Every measure adds up'
+        : `${bad.length} measure${bad.length > 1 ? 's don’t' : ' doesn’t'} add up`}</span>
+      <span class="meterline">${meterText}</span>
+    </div>
+    <div class="scroll"><table>
+      <thead><tr><th>Measure</th><th>Beats</th><th></th><th>Notes</th><th>Verdict</th></tr></thead>
+      <tbody>${rows}</tbody>
+    </table></div>
+    ${bad.length ? `<h2 style="margin-top:26px">What the model gets told on retry</h2>
+      <div class="retry">${describeForRetry(findings).replace(/[<&]/g, '')}</div>` : ''}`;
+}
+
+FIXTURES.forEach((f, i) => {
+  const b = document.createElement('button');
+  b.textContent = f.name;
+  b.setAttribute('aria-pressed', i === 0 ? 'true' : 'false');
+  b.onclick = () => {
+    picker.querySelectorAll('button').forEach((x) => x.setAttribute('aria-pressed', 'false'));
+    b.setAttribute('aria-pressed', 'true');
+    input.value = JSON.stringify(f.score, null, 2);
+    render();
+  };
+  picker.appendChild(b);
+});
+
+input.addEventListener('input', render);
+input.value = JSON.stringify(FIXTURES[0].score, null, 2);
+render();
+</script>

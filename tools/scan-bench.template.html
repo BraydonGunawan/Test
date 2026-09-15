@@ -1,0 +1,2187 @@
+<title>Scan Bench</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Newsreader:opsz,wght@6..72,400;6..72,500&family=IBM+Plex+Mono:wght@400;500&family=Inter:wght@400;500;600&display=swap">
+<style>
+  :root {
+    --ground:#F7F2E9; --panel:#FFF; --ink:#14110E; --muted:#5C564D; --faint:#756E63;
+    --rule:#E6E2DA; --ok:#2F6B4F; --bad:#A33A2A; --neutral:#8A8378; --gold:#9A7B4F;
+    --serif:'Newsreader',Georgia,serif; --sans:'Inter',system-ui,sans-serif;
+    --mono:'IBM Plex Mono',ui-monospace,monospace;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --ground:#17150F; --panel:#201D16; --ink:#F2EDE2; --muted:#B5AC9C; --faint:#8F877A;
+      --rule:#322D24; --ok:#6FBF92; --bad:#E08A76; --neutral:#8F877A; --gold:#C9A46A;
+    }
+  }
+  :root[data-theme="dark"] {
+    --ground:#17150F; --panel:#201D16; --ink:#F2EDE2; --muted:#B5AC9C; --faint:#8F877A;
+    --rule:#322D24; --ok:#6FBF92; --bad:#E08A76; --neutral:#8F877A; --gold:#C9A46A;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--ground);color:var(--ink);font-family:var(--sans);
+       line-height:1.55;padding:clamp(22px,4vw,52px)}
+  .wrap{max-width:980px;margin:0 auto;display:flex;flex-direction:column;gap:30px}
+  h1{font-family:var(--serif);font-weight:400;font-size:clamp(29px,5vw,42px);margin:0;
+     letter-spacing:-.01em;text-wrap:balance}
+  .lede{color:var(--muted);max-width:64ch;margin:0}
+  h2{font-size:11.5px;font-weight:600;letter-spacing:.09em;text-transform:uppercase;
+     color:var(--faint);margin:0 0 12px}
+  .row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+  label.f{display:flex;flex-direction:column;gap:6px;flex:1;min-width:230px}
+  label.f span{font-size:11.5px;font-weight:600;letter-spacing:.09em;
+               text-transform:uppercase;color:var(--faint)}
+  input,select,button{font:inherit;font-size:14px;padding:9px 12px;border-radius:8px;
+    border:1px solid var(--rule);background:var(--panel);color:var(--ink);min-height:42px}
+  input[type=password]{font-family:var(--mono);font-size:13px}
+  button{cursor:pointer;font-weight:500}
+  button:hover:not(:disabled){border-color:var(--gold)}
+  button:disabled{opacity:.5;cursor:not-allowed}
+  button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid var(--gold);outline-offset:2px}
+  .go{background:var(--ink);color:var(--ground);border-color:var(--ink);padding:11px 22px}
+  .drop{border:1.5px dashed var(--rule);border-radius:12px;padding:30px;text-align:center;
+        color:var(--muted);cursor:pointer;background:var(--panel);transition:border-color .15s}
+  .drop:hover,.drop.over{border-color:var(--gold);color:var(--ink)}
+  .drop img{max-width:100%;max-height:280px;border-radius:8px;display:block;margin:0 auto}
+  .hint{font-size:12.5px;color:var(--faint);max-width:66ch}
+  .cropwrap{position:relative;display:inline-block;max-width:100%;line-height:0;cursor:crosshair}
+  .cropwrap img{max-width:100%;max-height:520px;border-radius:8px;display:block}
+  .cropbox{position:absolute;border:1.5px solid var(--gold);background:rgba(154,123,79,.14);
+           pointer-events:none}
+  .cropveil{position:absolute;inset:0;background:rgba(20,17,14,.45);pointer-events:none}
+  .opt{display:flex;align-items:center;gap:7px;font-size:13px;cursor:pointer;
+       border:1px solid var(--rule);border-radius:8px;padding:8px 12px;background:var(--panel)}
+  .opt input{min-height:0;padding:0;margin:0}
+  .opt em{color:var(--faint);font-style:normal;font-size:11.5px;font-family:var(--mono)}
+  .gate{display:flex;gap:22px;flex-wrap:wrap;font-family:var(--mono);font-size:12.5px;
+        padding:12px 0;border-bottom:1px solid var(--rule);font-variant-numeric:tabular-nums}
+  .gate b{display:block;font-family:var(--sans);font-size:10.5px;font-weight:600;
+          letter-spacing:.07em;text-transform:uppercase;color:var(--faint)}
+  .g-ok{color:var(--ok)} .g-warn{color:var(--bad)}
+  .stage{margin-top:26px}
+  /* The trace. Entries appear as the work happens, so the page reads as a
+     record of what was done rather than a report issued afterwards. */
+  #trace{margin-top:8px}
+  .tr{border-left:2px solid var(--rule);padding:0 0 18px 16px;position:relative}
+  .tr:last-child{padding-bottom:0}
+  .tr::before{content:"";position:absolute;left:-5px;top:5px;width:8px;height:8px;
+    border-radius:50%;background:var(--rule)}
+  .tr.live::before{background:var(--gold);animation:pulse 1.1s ease-in-out infinite}
+  .tr.done::before{background:var(--ink)}
+  .tr.bad::before{background:var(--bad)}
+  @keyframes pulse{0%,100%{opacity:1}50%{opacity:.25}}
+  .tr h4{font-size:13.5px;font-weight:600;margin:0 0 4px;letter-spacing:-.01em}
+  .tr h4 em{font-style:normal;font-family:var(--mono);font-size:11px;color:var(--faint);
+    font-weight:400;margin-left:8px}
+  .tr h4 em.w-model{color:var(--gold)}
+  .tr h4 em.w-local{color:var(--faint)}
+  .tr p{margin:0;font-size:13px;line-height:1.55;color:var(--dim);max-width:66ch}
+  .tr .ev{margin-top:10px}
+  .tr .ev img{max-width:100%;display:block;border:1px solid var(--rule)}
+  .tr .ev figure{margin:0 0 8px}
+  .tr .ev figcaption{font-family:var(--mono);font-size:10.5px;color:var(--faint);margin-top:4px}
+  .tr .kv{font-family:var(--mono);font-size:11.5px;color:var(--faint);margin-top:8px;
+    display:flex;flex-wrap:wrap;gap:4px 18px}
+  /* Reasoning, set apart from the narration around it: the model's words, not
+     the bench's. Monospace and dimmed so it reads as a quotation. */
+  .think{margin-top:8px;border-left:2px solid var(--gold);padding:8px 0 8px 12px;
+    font-family:var(--mono);font-size:11.5px;line-height:1.6;color:var(--faint);
+    white-space:pre-wrap;max-height:280px;overflow-y:auto;max-width:78ch}
+  .think:empty{display:none}
+  .think.closed{max-height:60px;overflow:hidden;
+    -webkit-mask-image:linear-gradient(#000 20px,transparent);
+    mask-image:linear-gradient(#000 20px,transparent)}
+  .thinkbar{display:flex;align-items:center;gap:10px;margin-top:10px;
+    font-family:var(--mono);font-size:11px;color:var(--faint)}
+  .thinkbar button{font-family:var(--mono);font-size:11px;padding:2px 8px;border-radius:4px}
+  .spark{display:block;margin-top:6px;max-width:100%}
+  .slices{display:flex;flex-direction:column;gap:14px;margin-top:14px}
+  .slices figure{margin:0}
+  .slices img{width:100%;display:block;border:1px solid var(--rule)}
+  .slices figcaption{font-family:var(--mono);font-size:11px;color:var(--faint);margin-top:5px}
+  .stage h3{font-size:11.5px;font-weight:600;letter-spacing:.09em;text-transform:uppercase;
+            color:var(--faint);margin:0 0 10px;display:flex;gap:10px;align-items:baseline}
+  .stage h3 em{font-style:normal;font-family:var(--mono);font-size:11px;color:var(--faint);
+               text-transform:none;letter-spacing:0}
+  .rag{display:flex;flex-wrap:wrap;gap:6px}
+  .chip{font-family:var(--mono);font-size:11.5px;padding:5px 9px;border-radius:6px;
+        border:1px solid;font-variant-numeric:tabular-nums}
+  .c-green{color:var(--ok);border-color:var(--ok)}
+  .c-amber{color:var(--gold);border-color:var(--gold)}
+  .c-red{color:var(--bad);border-color:var(--bad)}
+  .croprow{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:10px;
+           font-size:12.5px;color:var(--faint);font-family:var(--mono)}
+  .hint code{font-family:var(--mono)}
+  .verdict{display:flex;align-items:baseline;gap:12px;flex-wrap:wrap;
+           padding-bottom:14px;border-bottom:1px solid var(--rule)}
+  .headline{font-family:var(--serif);font-size:clamp(20px,3.2vw,26px)}
+  .meterline{font-size:12.5px;color:var(--muted);font-family:var(--mono)}
+  table{width:100%;border-collapse:collapse;font-size:14px}
+  th{text-align:left;font-size:10.5px;letter-spacing:.07em;text-transform:uppercase;
+     color:var(--faint);font-weight:600;padding:0 10px 7px 0}
+  td{padding:8px 10px 8px 0;border-top:1px solid var(--rule);vertical-align:top}
+  td.num{font-family:var(--mono);font-variant-numeric:tabular-nums;white-space:nowrap}
+  .tag{display:inline-block;font-size:10.5px;font-weight:600;letter-spacing:.04em;
+       text-transform:uppercase;padding:2px 7px;border-radius:4px;border:1px solid}
+  .t-ok{color:var(--ok);border-color:var(--ok)}
+  .t-bad{color:var(--bad);border-color:var(--bad)}
+  .t-neutral{color:var(--neutral);border-color:var(--neutral)}
+  .bar{height:5px;border-radius:3px;background:var(--rule);overflow:hidden;min-width:80px}
+  .bar span{display:block;height:100%}
+  .stats{display:flex;gap:26px;flex-wrap:wrap;font-family:var(--mono);font-size:12.5px;
+         color:var(--muted);font-variant-numeric:tabular-nums}
+  .stats b{display:block;font-family:var(--sans);font-size:10.5px;font-weight:600;
+           letter-spacing:.07em;text-transform:uppercase;color:var(--faint)}
+  pre{font-family:var(--mono);font-size:12px;line-height:1.6;background:var(--panel);
+      border:1px solid var(--rule);border-radius:8px;padding:13px;overflow-x:auto;margin:0;
+      max-height:340px;overflow-y:auto;color:var(--muted)}
+  .said{background:var(--panel);border:1px solid var(--rule);border-left:3px solid var(--gold);
+        padding:12px 15px;border-radius:0 8px 8px 0;font-size:13.5px;color:var(--muted)}
+  .err{border-left-color:var(--bad);color:var(--ink)}
+  details summary{cursor:pointer;font-size:11.5px;font-weight:600;letter-spacing:.09em;
+                  text-transform:uppercase;color:var(--faint);margin-bottom:10px}
+  .scroll{overflow-x:auto}
+  footer{font-size:12.5px;color:var(--faint);border-top:1px solid var(--rule);
+         padding-top:16px;max-width:70ch}
+  footer code{font-family:var(--mono)}
+  /* `mcell`, not `bar` — `.bar` is already the progress bar in the measure
+     table (`height:5px; overflow:hidden`), so a figure sharing the name was
+     silently styled as a five-pixel progress bar and every stave rendered as
+     a sliver. The drawing was correct the whole time; the cascade was not. */
+  .staves{display:flex;flex-wrap:wrap;gap:14px;align-items:flex-start}
+  .mcell{margin:0;border:1px solid var(--rule);border-radius:9px;background:var(--panel);
+         padding:8px 10px 4px;display:flex;flex-direction:column;gap:4px}
+  .mcell.bad{border-color:var(--bad)}
+  .mcell figcaption{display:flex;justify-content:space-between;gap:14px;font-family:var(--mono);
+                    font-size:10.5px;color:var(--faint);font-variant-numeric:tabular-nums}
+  .mcell.bad figcaption .barbeats{color:var(--bad);font-weight:500}
+  /* `display:block` on the svg, and no overflow container around it.
+     As an inline element inside a flex column the svg contributed no height —
+     the box measured 100x0 with a 100x108 drawing inside it — and the staves
+     rendered as slivers. Each measure is narrow enough that `flex-wrap` on
+     `.staves` handles the layout without a scroller. */
+  .barsvg{display:block}
+  .mcell svg{display:block}
+  .cantdraw{font-size:10.5px;color:var(--bad);font-family:var(--mono);padding-bottom:4px}
+  .staff{stroke:var(--faint);stroke-width:.7;opacity:.75}
+  .head-filled{fill:var(--ink)}
+  .head-open{fill:none;stroke:var(--ink);stroke-width:1.6}
+  .stem,.flag{stroke:var(--ink);stroke-width:1.3;fill:none}
+  .rest{fill:var(--ink)}
+  .restlab{font-family:var(--mono);font-size:7px;fill:var(--faint);text-anchor:middle}
+  .acc{font-size:12px;fill:var(--ink);text-anchor:middle}
+  .unknown{font-size:13px;fill:var(--bad);text-anchor:middle;font-weight:600}
+  .clefname{font-size:11.5px;color:var(--faint);font-family:var(--mono)}
+  .spin{display:inline-block;width:13px;height:13px;border:2px solid var(--rule);
+        border-top-color:var(--gold);border-radius:50%;animation:s .7s linear infinite;
+        vertical-align:-2px;margin-right:7px}
+  @keyframes s{to{transform:rotate(360deg)}}
+  @media (prefers-reduced-motion:reduce){.spin{animation:none}}
+</style>
+
+<div class="wrap">
+  <header>
+    <h1>Photograph a page. See what the pipeline reads.</h1>
+    <p class="lede">The same prompt, models and settings the backend uses, run straight from
+      this page so you can point it at your own music. The transcription comes back with the
+      beat-sum check applied, so you can see not just what it read but whether what it read
+      adds up.</p>
+  </header>
+
+  <section>
+    <h2>Provider</h2>
+    <div class="row">
+      <label class="f"><span>Model</span>
+        <select id="model"></select></label>
+      <label class="f"><span>API key</span>
+        <input id="key" type="password" placeholder="paste your key" autocomplete="off"></label>
+    </div>
+    <p class="hint" id="keyhint"></p>
+  </section>
+
+  <section>
+    <h2>The page</h2>
+    <div class="drop" id="drop" tabindex="0" role="button"
+         aria-label="Choose or drop a photograph of sheet music">
+      Drop a photograph here, or click to choose one.<br>
+      <span style="font-size:12.5px;color:var(--faint)">One line of music reads best — that is
+      what the prompt asks for. HEIC straight off an iPhone is fine.</span>
+    </div>
+    <!-- The extensions are spelled out because an iPhone photo is HEIC and
+     `image/*` alone does not reliably match it in every file picker. -->
+<input id="file" type="file" accept="image/*,.heic,.HEIC,.heif,.HEIF" hidden>
+    <div id="cropstage" hidden>
+      <p class="hint" style="margin:14px 0 8px">
+        <b style="color:var(--ink)">Drag a box around one staff.</b>
+        The prompt reads <em>a single line of sheet music</em>. Give it a whole page and it has
+        to keep its place across five of them, which is where transcriptions come back with
+        measures repeated or invented. One staff at a time is not a limitation to work around —
+        it is what the thing is built to do.
+      </p>
+      <div class="cropwrap" id="cropwrap"></div>
+      <div class="croprow">
+        <span id="cropinfo"></span>
+        <button type="button" id="cropreset">Use the whole page</button>
+      </div>
+    </div>
+  </section>
+
+  <section>
+    <h2>Pipeline</h2>
+    <p class="hint">Everything except the reads is arithmetic that runs here, in this page: the
+      staff is located, the pitch grid drawn and the slices cut without a model and without a
+      request. The model is asked one question, once per slice — <b>what notes are in this
+      picture</b>. It never sees the whole page, never locates the staff, and never computes a
+      coordinate. The trace marks which side each step ran on.</p>
+    <div class="row">
+      <label class="opt"><input type="checkbox" id="optPre" checked>
+        <span>Deskew &amp; binarize <em>(stage 1)</em></span></label>
+      <label class="opt"><input type="checkbox" id="optTwo" checked>
+        <span>Two reads, diffed <em>(stage 2 &amp; 4)</em></span></label>
+      <label class="opt"><input type="checkbox" id="optGrid">
+        <span>Pitch grid &amp; zoomed slices <em>(stage 1b · crop to one staff)</em></span></label>
+      <label class="opt"><span>Clef</span>
+        <select id="gridClef">
+          <option value="treble">treble</option>
+          <option value="bass">bass</option>
+          <option value="alto">alto</option>
+          <option value="tenor">tenor</option>
+        </select></label>
+      <p class="hint" id="gridUnavailable" hidden style="flex-basis:100%;margin:0">
+        The pitch grid is off because this browser cannot open a HEIC, and it has to measure
+        the staff in the image to draw one. Open the bench in Safari, or set the iPhone to
+        Settings&nbsp;→&nbsp;Camera&nbsp;→&nbsp;Formats&nbsp;→&nbsp;Most&nbsp;Compatible so it
+        shoots JPEG. The other stages still run.</p>
+      <label class="opt"><input type="checkbox" id="optRepair">
+        <span>Repair the bad measures <em>(stage 5)</em></span></label>
+      <label class="opt"><input type="checkbox" id="optThink">
+        <span>Let the model think <em>(off in production)</em></span></label>
+    </div>
+    <p class="hint">Each read is a separate billed request, so two reads cost twice and a
+      repair pass costs once more. Stage 1 and the capture gate are free — they run here.</p>
+    <p class="hint"><b style="color:var(--ink)">Thinking is off by default</b> because
+      <code>gemini_provider.py</code> turns it off, on the reasoning that “for OCR we don’t need
+      internal reasoning.” That is worth testing rather than assuming — reading dense notation
+      may be exactly where reasoning earns its cost, and it is the one setting that differs most
+      between Flash, where it was tuned, and Pro, where it was not. Thinking tokens are billed as
+      output.</p>
+  </section>
+
+  <section>
+    <h2>Ground truth <span style="text-transform:none;letter-spacing:0;font-weight:400">— optional, and the only way to know</span></h2>
+    <p class="hint">Type the rhythm of what is actually on the page and every read gets scored
+      against it. <b style="color:var(--ink)">Rhythm only</b> — the analysis reads
+      <code>note.pitch</code> in exactly one place, to ask whether a note is a rest, and builds
+      its whole timeline from durations. So this is about half the typing of a real
+      transcription and covers everything the product consumes.</p>
+    <p class="hint"><code>w h q e s t</code> = whole, half, quarter, eighth, sixteenth,
+      thirty-second. Add <code>.</code> to dot it, <code>r</code> to make it a rest.
+      Separate measures with <code>|</code>. So a bar of four quarters then two halves is
+      <code>q q q q | h h</code>, and a dotted quarter, eighth and quarter rest is
+      <code>q. e qr</code>.</p>
+    <textarea id="truth" spellcheck="false" placeholder="q q q q | e e e e q q | h. qr"
+      aria-label="The rhythm actually on the page" style="min-height:80px"></textarea>
+    <p class="hint" id="truthnote"></p>
+  </section>
+
+  <div class="row">
+    <button class="go" id="go" disabled>Run the pipeline</button>
+    <span class="hint" id="status"></span>
+  </div>
+
+  <section id="trace"></section>
+  <section id="out"></section>
+
+  <footer>
+    Your key is sent to <span id="host">the model provider</span> and nowhere else — this page
+    has no backend. It is kept in this browser’s <code>localStorage</code> so you don’t retype
+    it, and never leaves the machine except in the request you just made. Costs are real:
+    roughly $0.005 a page on Flash, $0.03 on Sonnet.
+    <br><br>
+    Photographs are re-encoded before they are sent: HEIC becomes JPEG, anything over 2000px
+    is scaled down, and EXIF rotation is applied to the pixels so a portrait shot doesn’t
+    arrive sideways. Stage 1b is the exception — it reads the file at full resolution,
+    because it re-renders slices of it and cannot enlarge detail that was already discarded. A 12-megapixel phone photo goes from about 3&nbsp;MB to 30&nbsp;KB, which
+    the models would have downsampled anyway and which you would otherwise have been billed
+    for. HEIC needs Safari to convert; on Chrome or Firefox it is passed to Gemini as-is,
+    which accepts the format — Claude does not.
+  </footer>
+</div>
+
+<script>
+// ---------------------------------------------------------------------------
+// The prompt and the model settings are lifted from the backend verbatim —
+// backend/app/prompts/ocr_prompt.txt and the provider registries — because a
+// bench that asks a different question than production answers a question
+// nobody has. The build script substitutes them, so they cannot drift by hand.
+// ---------------------------------------------------------------------------
+const PROMPT = __PROMPT__;
+const MODELS = __MODELS__;
+
+// ---------------------------------------------------------------------------
+// tools/staffgrid.js, inlined by the build. Kept as its own source file so it
+// can be syntax-checked and driven from a harness; inlined because the bench
+// has to remain one file you can open from disk.
+// ---------------------------------------------------------------------------
+/* __STAFFGRID__ */
+
+// A literal port of backend/app/services/ocr/validate.py, held to it by
+// app/tests/test_sandbox_parity.py.
+// Substituted from the backend at build time by tools/sandbox_shared.py.
+const DURATION_BEATS = __DURATION_BEATS__;
+const TOLERANCE=__TOLERANCE__, MIN_AGREEMENT=__MIN_AGREEMENT__,
+      MIN_COVERAGE=__MIN_COVERAGE__, MIN_MEASURES_TO_INFER=__MIN_MEASURES_TO_INFER__;
+const DENSITY_MULTIPLE=__DENSITY_MULTIPLE__, DENSITY_MIN_NOTES=__DENSITY_MIN_NOTES__;
+const LENGTH_MULTIPLE=__LENGTH_MULTIPLE__;
+
+function metersInForce(score){
+  // One entry per measure: the quarter-note beats it is expected to hold.
+  let running=beatsPerMeasure(score.time_signature);
+  return (score.measures??[]).map(m=>{
+    if(m.time_signature!==null&&m.time_signature!==undefined){
+      running=beatsPerMeasure(m.time_signature);
+    }
+    return running;
+  });
+}
+function beatsPerMeasure(ts){
+  if(!ts||ts==='unknown')return null;
+  const m=/^(\d+)\/(\d+)$/.exec(String(ts).trim());
+  if(!m)return null;
+  const c=+m[1],u=+m[2];
+  return c<=0||u<=0?null:c*(4/u);
+}
+function inferBeatsPerMeasure(sums){
+  const votes=sums.filter(s=>s>0);
+  if(votes.length<MIN_MEASURES_TO_INFER)return null;
+  const tally=new Map();
+  for(const v of votes)tally.set(v,(tally.get(v)??0)+1);
+  let winner = null, hits = -1;
+  for (const [value, count] of tally) {
+    if (count > hits || (count === hits && value < winner)) { winner = value; hits = count; }
+  }
+  // Two tests, because there are two ways to have no answer. See
+  // `infer_beats_per_measure` — a page with one clear winner among scattered
+  // singletons used to switch the whole beat check off.
+  let runnerUp = 0;
+  for (const [value, count] of tally) {
+    if (value !== winner && count > runnerUp) runnerUp = count;
+  }
+  if (hits / (hits + runnerUp) < MIN_AGREEMENT) return null;
+  if (hits / votes.length < MIN_COVERAGE) return null;
+  return winner;
+}
+// The three non-arithmetic checks, kept in step with `ocr/validate.py`. Ported
+// rather than imported because this file has to run from a file:// URL.
+function brokenTiesByMeasure(score){
+  const flat=[];
+  for(const m of score.measures??[]) (m.notes??[]).forEach((n,i)=>flat.push([m.measure_number,i,n]));
+  const out=new Map();
+  flat.forEach(([num,,note],k)=>{
+    if(!note.tied_to_next||note.pitch==='rest')return;
+    const next=k+1<flat.length?flat[k+1][2]:null;
+    if(next!==null&&next.pitch===note.pitch)return;
+    if(!out.has(num))out.set(num,[]);
+    out.get(num).push({pitch:note.pitch,next_pitch:next===null?null:next.pitch});
+  });
+  return out;
+}
+// Bracketed groups, kept in step with `score_schema.tuplet_faults`.
+// A bracket scales each written value by normal/actual, so a stored duration
+// multiplied back by actual/normal must land on something a notehead writes.
+// This was a membership test against the four triplet names, which was right
+// while 3:2 was the only ratio the importer could read and called every
+// correctly-read duplet a fault once it could read more.
+const WRITTEN_BEATS = new Set(
+  Object.entries(DURATION_BEATS)
+    .filter(([name]) => !name.startsWith('triplet_'))
+    .map(([, b]) => Math.round(b * 1e6) / 1e6),
+);
+const TUPLET_ONLY_BEATS = new Set(
+  Object.values(DURATION_BEATS)
+    .map((b) => Math.round(b * 1e6) / 1e6)
+    .filter((b) => !WRITTEN_BEATS.has(b)),
+);
+const round6 = (x) => Math.round(x * 1e6) / 1e6;
+
+// A ratio that can turn a written value into one only a bracket produces.
+// 3:2 can; 2:3 and 4:3 scale by a dot, so they map written values onto written
+// values and leave nothing in the duration to see.
+function ratioLeavesAMark(actual, normal) {
+  return [...WRITTEN_BEATS].some((b) => TUPLET_ONLY_BEATS.has(round6((b * normal) / actual)));
+}
+
+function untupletsCleanly(duration, actual, normal) {
+  const beats = DURATION_BEATS[duration];
+  if (beats === undefined || actual <= 0 || normal <= 0) return false;
+  if (!WRITTEN_BEATS.has(round6((beats * actual) / normal))) return false;
+  return !(ratioLeavesAMark(actual, normal) && WRITTEN_BEATS.has(round6(beats)));
+}
+
+function tupletRatioIsWritable(actual, normal) {
+  return [...WRITTEN_BEATS].some((b) => {
+    const scaled = round6((b * normal) / actual);
+    return WRITTEN_BEATS.has(scaled) || TUPLET_ONLY_BEATS.has(scaled);
+  });
+}
+
+function tupletFaultsByMeasure(score) {
+  const out = new Map();
+  for (const m of score.measures ?? []) {
+    for (const t of m.tuplets ?? []) {
+      const notes = m.notes ?? [];
+      let reason = null;
+      if (t.end_note_index >= notes.length) reason = 'range';
+      else if (t.end_note_index - t.start_note_index + 1 !== t.actual_notes) reason = 'count';
+      else if (!tupletRatioIsWritable(t.actual_notes, t.normal_notes)) reason = 'unwritable';
+      else if (notes.slice(t.start_note_index, t.end_note_index + 1)
+                    .some((n) => !untupletsCleanly(n.duration, t.actual_notes, t.normal_notes)))
+        reason = 'durations';
+      if (reason === null) continue;
+      if (!out.has(m.measure_number)) out.set(m.measure_number, []);
+      out.get(m.measure_number).push({ reason });
+    }
+  }
+  return out;
+}
+
+function validateMeasures(score){
+  const brokenTies=brokenTiesByMeasure(score);
+  const tupletFaults=tupletFaultsByMeasure(score);
+  const measures=score.measures??[];
+  const sums=measures.map(m=>(m.notes??[]).reduce((t,n)=>t+(DURATION_BEATS[n.duration]??0),0));
+  // The meter in force at each measure. Mirrors `meters_in_force` in
+  // backend services/ocr/validate.py — any measure may state a new time
+  // signature, and it holds until the next change.
+  const meters=metersInForce(score);
+  const stated=meters.length?meters[0]:beatsPerMeasure(score.time_signature);
+  const inferred=meters.every(v=>v===null)?inferBeatsPerMeasure(sums):null;
+  const perMeasure=meters.map(v=>v!==null?v:inferred);
+  const meterInferred=stated===null&&inferred!==null;
+  // A bar of nothing but rests does not vote — see `validate.py`. `all`, not
+  // `any`: a bar of three quarters and a rest is music and says what this page
+  // holds.
+  const densities=measures.map((m,i)=>[m,perMeasure[i]])
+    .filter(([m,meter])=>(m.notes??[]).length&&meter)
+    .filter(([m])=>!(m.notes??[]).every((n)=>n.pitch==='rest'))
+    .map(([m,meter])=>(m.notes??[]).length/meter);
+  const sorted=[...densities].sort((a,b)=>a-b);
+  const medianDensity=sorted.length?(sorted.length%2?sorted[(sorted.length-1)/2]
+    :(sorted[sorted.length/2-1]+sorted[sorted.length/2])/2):0;
+  const densityLimit=DENSITY_MULTIPLE*medianDensity;
+  // A page with no readable metre is still evidence about itself. Bars of rest
+  // vote here, unlike the density median: a bar of rest is exactly one bar
+  // long. Kept in step with `validate.LENGTH_MULTIPLE`.
+  const lengths=sums.filter((_,i)=>(measures[i].notes??[]).length).sort((a,b)=>a-b);
+  const medianLength=lengths.length>=MIN_MEASURES_TO_INFER
+    ?(lengths.length%2?lengths[(lengths.length-1)/2]
+      :(lengths[lengths.length/2-1]+lengths[lengths.length/2])/2):0;
+  return measures.map((m,i)=>{
+    const actual=sums[i],count=(m.notes??[]).length;
+    const expected=perMeasure[i];
+    const tooDense=Boolean(expected)&&count>=DENSITY_MIN_NOTES&&count/expected>densityLimit;
+    const adrift=expected===null&&count>0&&medianLength>0
+      &&(actual>LENGTH_MULTIPLE*medianLength||actual*LENGTH_MULTIPLE<medianLength);
+    let verdict;
+    if(count===0)verdict='empty';
+    else if(expected===null)verdict='unverifiable';
+    else if(Math.abs(actual-expected)<=TOLERANCE)verdict='ok';
+    else if(i===0&&actual<expected)verdict='pickup';
+    else verdict=actual<expected?'short':'long';
+    const number=m.measure_number??i+1;
+    const ties=brokenTies.get(number)??[], tuplets=tupletFaults.get(number)??[];
+    // Notes the schema could not write are not a doubt about the reading and
+    // no re-read fixes them, so they are a problem without being worth one.
+    // An unwritable tuplet also keeps its length as rests, so the bar sums
+    // exactly and nothing else here can see the gap.
+    const worthReRead=ties.length>0||tuplets.length>0||tooDense||adrift
+                      ||['short','long','empty'].includes(verdict);
+    return{measure_number:number,verdict,expected_beats:expected,
+      actual_beats:actual,note_count:count,meter_inferred:meterInferred,
+      broken_ties:ties,tuplet_faults:tuplets,too_dense:tooDense,out_of_line:adrift,
+      unwritable_notes:m.unwritable_notes??0,
+      worth_a_re_read:worthReRead,
+      is_problem:worthReRead||(m.unwritable_notes??0)>0};
+  });
+}
+
+//: What each vendor will accept as an image. Claude has no HEIC — an iPhone
+//: photo sent to it unconverted comes back as an invalid-request error that
+//: says nothing about the format.
+const VENDOR_ACCEPTS = {
+  google: ['image/png', 'image/jpeg', 'image/webp', 'image/heic', 'image/heif'],
+  anthropic: ['image/jpeg', 'image/png', 'image/gif', 'image/webp'],
+};
+
+//: Long edge to normalise to. A phone photograph is 12 megapixels and the
+//: models downsample anyway — Claude at roughly 1568px — so sending the
+//: original buys nothing and is billed by the pixel. Only ever shrinks: the
+//: bake-off's worst results were on crops that were already too small, and
+//: upscaling would invent detail rather than recover it.
+const MAX_EDGE = 2000;
+
+//: Long enough for the slowest honest read — the bake-off recorded 29s on
+//: Sonnet — and short enough that a hung request eventually says so instead of
+//: leaving a spinner up forever.
+const TIMEOUT_MS = 90000;
+
+/** fetch with a deadline, reported as a sentence rather than an AbortError. */
+async function fetchWithin(url, init) {
+  const stop = new AbortController();
+  const timer = setTimeout(() => stop.abort(), TIMEOUT_MS);
+  try {
+    return await fetch(url, { ...init, signal: stop.signal });
+  } catch (e) {
+    if (e.name === 'AbortError') {
+      throw new Error(`no answer after ${TIMEOUT_MS / 1000}s — the provider is slow, unreachable, or the request was blocked`);
+    }
+    throw e;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Engraving, for checking the reading against the page
+//
+// Deliberately *not* `mobile/src/lib/notation/engrave.ts`. That one draws
+// `whole | half | quarter | eighth` and no rests, because it exists to draw the
+// daily warmup, whose notes the app authors to stay inside what it can draw —
+// and `fromScore.ts` handles anything else by omitting it. Omission is exactly
+// wrong here: the whole question is whether the transcription matches the page,
+// and a drawing that quietly drops the notes it finds difficult answers a
+// different question. So this draws every duration in the schema, rests
+// included, and where it cannot draw something it says so on the stave.
+//
+// It draws no clef glyph, for the same reason the app's engraver doesn't: a
+// hand-approximated treble clef is the first thing a musician notices and the
+// last they forgive. The clef is named in words at the left instead.
+// ---------------------------------------------------------------------------
+const SPACE = 9;            // one staff space
+const STAFF_H = SPACE * 4;  // five lines
+const LETTERS = { C:0, D:1, E:2, F:3, G:4, A:5, B:6 };
+const MIDDLE_LINE_STEP = {  // the step sitting on each clef's middle line
+  treble: 4*7 + LETTERS.B, bass: 3*7 + LETTERS.D,
+  alto: 4*7 + LETTERS.C,   tenor: 3*7 + LETTERS.A,
+};
+const HEADS = {  // duration -> [filled, stemmed, flags, dotted]
+  whole:[0,0,0,0], dotted_whole:[0,0,0,1], half:[0,1,0,0], dotted_half:[0,1,0,1],
+  quarter:[1,1,0,0], dotted_quarter:[1,1,0,1], eighth:[1,1,1,0], dotted_eighth:[1,1,1,1],
+  sixteenth:[1,1,2,0], dotted_sixteenth:[1,1,2,1], thirty_second:[1,1,3,0],
+};
+const PITCH_RE = /^([A-G])(#|b)?(-?\d+)$/;
+
+function stepOf(pitch) {
+  const m = PITCH_RE.exec(String(pitch).trim());
+  if (!m) return null;
+  return (+m[3]) * 7 + LETTERS[m[1]];
+}
+const accidentalOf = (p) => (/#$/.test(String(p).replace(/-?\d+$/,'')) ? '♯'
+  : /b$/.test(String(p).replace(/-?\d+$/,'')) ? '♭' : '');
+
+/** One measure of notation as SVG, plus whatever could not be drawn. */
+function engraveMeasure(measure, clef, finding) {
+  const notes = measure.notes ?? [];
+  const middleStep = MIDDLE_LINE_STEP[clef] ?? MIDDLE_LINE_STEP.treble;
+  const PAD_TOP = SPACE * 4, PAD_BOTTOM = SPACE * 4;
+  const NOTE_W = 26, LEFT = 8;
+  const width = Math.max(90, LEFT + notes.length * NOTE_W + 14);
+  const height = STAFF_H + PAD_TOP + PAD_BOTTOM;
+  const midY = PAD_TOP + STAFF_H / 2;
+  const yFor = (step) => midY - (step - middleStep) * (SPACE / 2);
+
+  const parts = [];
+  for (let i = 0; i < 5; i++) {
+    const y = PAD_TOP + i * SPACE;
+    parts.push(`<line x1="0" y1="${y}" x2="${width}" y2="${y}" class="staff"/>`);
+  }
+
+  const undrawable = [];
+  notes.forEach((note, i) => {
+    const x = LEFT + i * NOTE_W + NOTE_W / 2;
+    const spec = HEADS[note.duration];
+    const isRest = String(note.pitch).toLowerCase() === 'rest';
+
+    if (isRest) {
+      // Rests get a mark that cannot be mistaken for a notehead, with the
+      // value spelled out — reading a rest's shape is a skill this drawing
+      // should not require of someone checking a transcription.
+      parts.push(`<rect x="${x-4}" y="${midY-SPACE}" width="8" height="${SPACE*0.8}" class="rest"/>`);
+      parts.push(`<text x="${x}" y="${midY+SPACE*2.1}" class="restlab">${(note.duration||'').replace('dotted_','.').slice(0,5)}</text>`);
+      return;
+    }
+    const step = stepOf(note.pitch);
+    if (step === null || !spec) {
+      undrawable.push(`${note.pitch} ${note.duration}`);
+      parts.push(`<text x="${x}" y="${midY}" class="unknown">?</text>`);
+      return;
+    }
+    const [filled, stemmed, flags, dotted] = spec;
+    const y = yFor(step);
+
+    // Ledger lines, above and below, on the line positions only.
+    const topLine = PAD_TOP, botLine = PAD_TOP + STAFF_H;
+    for (let ly = topLine - SPACE; ly >= y - 0.1; ly -= SPACE)
+      parts.push(`<line x1="${x-8}" y1="${ly}" x2="${x+8}" y2="${ly}" class="staff"/>`);
+    for (let ly = botLine + SPACE; ly <= y + 0.1; ly += SPACE)
+      parts.push(`<line x1="${x-8}" y1="${ly}" x2="${x+8}" y2="${ly}" class="staff"/>`);
+
+    const acc = accidentalOf(note.pitch);
+    if (acc) parts.push(`<text x="${x-11}" y="${y+3.5}" class="acc">${acc}</text>`);
+
+    parts.push(`<ellipse cx="${x}" cy="${y}" rx="5.4" ry="4" transform="rotate(-20 ${x} ${y})"
+      class="${filled ? 'head-filled' : 'head-open'}"/>`);
+    if (dotted) parts.push(`<circle cx="${x+9}" cy="${y - (Math.round((y-PAD_TOP)/SPACE*2)%2===0 ? SPACE/2 : 0)}" r="1.5" class="head-filled"/>`);
+
+    if (stemmed) {
+      const up = y > midY;                       // below the middle line, stem up
+      const sx = up ? x + 5 : x - 5;
+      const sy = up ? y - SPACE * 3.2 : y + SPACE * 3.2;
+      parts.push(`<line x1="${sx}" y1="${y}" x2="${sx}" y2="${sy}" class="stem"/>`);
+      for (let f = 0; f < flags; f++) {
+        const fy = sy + (up ? 1 : -1) * f * 4.5;
+        parts.push(`<path d="M${sx} ${fy} q 7 ${up?4:-4} 6 ${up?11:-11}" class="flag"/>`);
+      }
+    }
+  });
+
+  const tone = finding?.is_problem ? 'bad' : finding?.verdict === 'ok' ? 'ok' : 'neutral';
+  return { svg: `<svg viewBox="0 0 ${width} ${height}" width="${width}" height="${height}"
+      role="img" aria-label="measure ${measure.measure_number}">${parts.join('')}</svg>`,
+    width, undrawable, tone };
+}
+
+/** The whole transcription, measure by measure, with the verdicts attached. */
+function engraveScore(score, findings) {
+  const clef = score.clef ?? 'treble';
+  const byNumber = new Map(findings.map((f) => [f.measure_number, f]));
+  const cells = (score.measures ?? []).map((m, i) => {
+    const finding = byNumber.get(m.measure_number) ?? findings[i];
+    const { svg, undrawable, tone } = engraveMeasure(m, clef, finding);
+    const beats = finding ? `${finding.actual_beats}${finding.expected_beats !== null ? `/${finding.expected_beats}` : ''}` : '';
+    return `<figure class="mcell ${tone}">
+      <figcaption><span class="barno">${esc(m.measure_number)}</span>
+        <span class="barbeats">${esc(beats)}</span></figcaption>
+      <div class="barsvg">${svg}</div>
+      ${undrawable.length ? `<div class="cantdraw">couldn’t draw: ${esc(undrawable.join(', '))}</div>` : ''}
+    </figure>`;
+  });
+  return `<div class="staves">${cells.join('')}</div>`;
+}
+
+/**
+ * Measure numbers that skip.
+ *
+ * Not arithmetic like the beat check, but the same kind of evidence: a
+ * transcription that goes 409, 414, 415 has either lost four measures or
+ * mis-numbered them, and either way something on the page is not in the JSON.
+ * Worth surfacing next to the drawing, since that is where it becomes obvious.
+ */
+/**
+ * Blocks of measures repeated note-for-note — a port of `repeated_runs`.
+ *
+ * The failure the beat-sum check cannot see: a model that loses its place on a
+ * dense page emits a plausible measure again rather than nonsense, every copy
+ * sums to the meter, and the confidence comes back high. Internally consistent
+ * and wrong.
+ */
+function repeatedRuns(score, minLength = 2) {
+  const prints = (score.measures ?? []).map((m) =>
+    JSON.stringify((m.notes ?? []).map((n) => [n.pitch, n.duration])));
+  const n = prints.length, found = [], claimed = new Set();
+  for (let length = Math.floor(n / 2); length >= minLength; length--) {
+    for (let start = 0; start + length <= n; start++) {
+      const block = prints.slice(start, start + length);
+      if (block.some((b) => b === '[]')) continue;
+      for (let other = start + length; other + length <= n; other++) {
+        if (prints.slice(other, other + length).join('|') !== block.join('|')) continue;
+        const span = [];
+        for (let i = start; i < start + length; i++) span.push(i);
+        for (let i = other; i < other + length; i++) span.push(i);
+        if (span.some((i) => claimed.has(i))) continue;
+        found.push({ first_at: start, again_at: other, length });
+        span.forEach((i) => claimed.add(i));
+        break;
+      }
+    }
+  }
+  return found;
+}
+
+function numberingGaps(score) {
+  const ns = (score.measures ?? []).map((m) => m.measure_number).filter((n) => Number.isFinite(n));
+  const gaps = [];
+  for (let i = 1; i < ns.length; i++) {
+    const jump = ns[i] - ns[i - 1];
+    if (jump !== 1) gaps.push({ after: ns[i - 1], next: ns[i], missing: jump - 1 });
+  }
+  return gaps;
+}
+
+// ===========================================================================
+// The pipeline
+//
+// Stages 0-5 of the design, as far as a browser can honestly take them. Where
+// a stage could not be built, it says so rather than shipping a version that
+// works on easy pages and misleads on hard ones.
+//
+//   0 capture gate      built     blur, glare and skew, measured on the image
+//   1 preprocessing     partial   deskew and adaptive binarize, both real.
+//                                 PAGE segmentation is still not here: a global
+//                                 rotation plus a horizontal projection found 1
+//                                 of 5 staves on a curled hand-held photo, and
+//                                 a segmenter that works on flat scans and
+//                                 silently mislabels everything else is worse
+//                                 than none.
+//   1b staff grid       built     on ONE staff, which is why it asks you to
+//                                 crop. Locates the five lines as they actually
+//                                 run across a curved page, prints the pitch of
+//                                 every height on the image, and cuts enlarged
+//                                 overlapping slices with a numbered ruler.
+//                                 Barlines are found by the model reading the
+//                                 ruler, not by image analysis — see the note
+//                                 in staffgrid.js for why that was abandoned.
+//   2 two engines       adapted   not homr and Audiveris — two reads from the
+//                                 models available here, diffed measure by
+//                                 measure. Different engines would be better;
+//                                 two reads still catch a lost place.
+//   3 constraints       built     beat sums, numbering, repetition, pickup and
+//                                 final complement, repeat balance
+//   4 per-measure RAG   built     agreement crossed with constraints
+//   5 targeted repair   adapted   no measure crop, because that needs stage 1.
+//                                 Sends the image with the failing measures and
+//                                 the broken constraint named, asking for a fix
+//                                 rather than a fresh read.
+//   6 audio cross-check absent    needs a recording; belongs in the app
+// ===========================================================================
+
+// ---------------------------------------------------------------------------
+// The trace
+//
+// Entries are appended while the work is happening, not assembled afterwards.
+// That matters for more than looks: the CV stages here were wrong five separate
+// times with numbers that read as perfectly reasonable, and what caught every
+// one of them was seeing the evidence rather than the conclusion. A run that
+// only prints its answer can only be believed or disbelieved; one that shows
+// its working can be checked.
+// ---------------------------------------------------------------------------
+
+/** Yield to the browser so an appended entry actually paints before the next runs. */
+const paint = () => new Promise((r) => requestAnimationFrame(() => setTimeout(r, 0)));
+
+/**
+ * A series drawn as a bare line with its chosen point marked.
+ *
+ * No axes, no grid, no legend. The question each of these answers is "was the
+ * peak the algorithm picked obviously the peak, or did it squeak past a rival?"
+ * — and that is a question about shape, which anything more would only clutter.
+ */
+function spark(values, markIndex, w, h) {
+  w = w || 300; h = h || 42;
+  const n = values.length;
+  if (!n) return '';
+  let lo = Infinity, hi = -Infinity;
+  for (const v of values) { if (v < lo) lo = v; if (v > hi) hi = v; }
+  const span = hi - lo || 1;
+  const x = (i) => (i/(n-1 || 1))*(w-2) + 1;
+  const y = (v) => h - 1 - ((v - lo)/span)*(h-2);
+  let d = '';
+  for (let i = 0; i < n; i++) d += `${i ? 'L' : 'M'}${x(i).toFixed(1)} ${y(values[i]).toFixed(1)}`;
+  const mx = markIndex != null && markIndex >= 0 && markIndex < n ? x(markIndex) : null;
+  return `<svg class="spark" viewBox="0 0 ${w} ${h}" width="${w}" height="${h}"
+    role="img" aria-hidden="true" preserveAspectRatio="none">
+    ${mx != null ? `<line x1="${mx.toFixed(1)}" y1="0" x2="${mx.toFixed(1)}" y2="${h}"
+        stroke="var(--gold)" stroke-width="1.5"/>` : ''}
+    <path d="${d}" fill="none" stroke="currentColor" stroke-width="1.2"
+      stroke-linejoin="round" opacity=".75"/></svg>`;
+}
+
+/**
+ * One trace entry, live on the page from the moment it is opened.
+ *
+ * Every entry says which side of the line it runs on, because the two are easy
+ * to confuse when they scroll past in one stream. Almost all of this pipeline
+ * is arithmetic in the browser — no model, no network, no cost — and the model
+ * is asked exactly one question, once per slice: what notes are in this
+ * picture. It never sees the whole page, never locates the staff, and never
+ * computes a coordinate. Reading the trace as though the model were doing the
+ * measuring gives entirely the wrong idea of where the risk in this thing is.
+ */
+function traceOpen(title, detail, meta, where) {
+  const el = document.createElement('div');
+  el.className = 'tr live';
+  const tag = where === 'model'
+    ? `<em class="w-model">model · billed</em>`
+    : `<em class="w-local">in the browser · free</em>`;
+  el.innerHTML = `<h4>${esc(title)}${tag}${meta ? `<em>${esc(meta)}</em>` : ''}</h4>`
+    + (detail ? `<p>${esc(detail)}</p>` : '')
+    + `<div class="ev"></div>`;
+  $('trace').appendChild(el);
+  const ev = el.querySelector('.ev');
+  return {
+    el,
+    say: (text) => { const p = document.createElement('p');
+      p.style.marginTop = '8px'; p.textContent = text; ev.appendChild(p); },
+    images: (list) => {
+      for (const im of list) {
+        const fig = document.createElement('figure');
+        const img = new Image();
+        img.src = im.canvas.toDataURL('image/jpeg', 0.85);
+        img.alt = im.label;
+        fig.appendChild(img);
+        const cap = document.createElement('figcaption');
+        cap.textContent = im.label; fig.appendChild(cap);
+        ev.appendChild(fig);
+      }
+    },
+    series: (list) => {
+      for (const sr of list) {
+        const d = document.createElement('div');
+        d.innerHTML = `<figcaption style="font-family:var(--mono);font-size:10.5px;
+          color:var(--faint)">${esc(sr.name)}</figcaption>` + spark(sr.values, sr.mark);
+        ev.appendChild(d);
+      }
+    },
+    rows: (pairs) => {
+      const d = document.createElement('div');
+      d.className = 'kv';
+      d.innerHTML = pairs.map(([k, v]) => `<span>${esc(k)} <b>${esc(v)}</b></span>`).join('');
+      ev.appendChild(d);
+    },
+    /** A live reasoning pane, appended to as the stream delivers it. */
+    thinking: () => {
+      const bar = document.createElement('div');
+      bar.className = 'thinkbar';
+      bar.innerHTML = `<span>thinking</span><button type="button">show all</button>`;
+      const pane = document.createElement('div');
+      pane.className = 'think closed';
+      bar.querySelector('button').addEventListener('click', () => {
+        const open = pane.classList.toggle('closed');
+        bar.querySelector('button').textContent = open ? 'show all' : 'collapse';
+      });
+      ev.appendChild(bar); ev.appendChild(pane);
+      return (chunk) => {
+        pane.textContent += chunk;
+        if (!pane.classList.contains('closed')) pane.scrollTop = pane.scrollHeight;
+      };
+    },
+    done: (meta) => {
+      el.classList.remove('live'); el.classList.add('done');
+      if (meta) el.querySelector('h4').innerHTML += `<em>${esc(meta)}</em>`;
+    },
+    failed: (why) => {
+      el.classList.remove('live'); el.classList.add('bad');
+      const p = document.createElement('p');
+      p.style.color = 'var(--bad)'; p.style.marginTop = '8px';
+      p.textContent = why; ev.appendChild(p);
+    },
+  };
+}
+
+/**
+ * Stage 1b. What the model is asked once the page has been annotated.
+ *
+ * Everything here exists to replace a judgement with a reading. A model asked
+ * which line a notehead sits on has to count staff lines in a photograph, and
+ * when it cannot it invents a plausible note rather than admitting it — which
+ * is exactly the failure this whole bench keeps reproducing. The pitch is now
+ * printed beside the note, so the question becomes which label the notehead
+ * lines up with.
+ *
+ * The ruler does the same for position. Asking for pixel coordinates gets a
+ * guess; asking which printed number a barline sits under gets a reading.
+ */
+const TILE_PROMPT = `This image is one slice of a SINGLE staff, enlarged from a photograph, with three things drawn on top of it.
+
+PITCH LABELS run down both edges, one per pitch, each with a faint line across the slice at that height. Blue labels mark the five printed staff lines; red labels mark the spaces between them and the ledger positions above and below. To name a note, find which label its notehead centre lines up with and read it. Do not count staff lines yourself — the answer is printed next to the note.
+
+A NUMBERED RULER runs along the top. Those numbers are absolute positions in the whole staff and mean the same thing in every slice.
+
+GREEN DASHED LINES mark every vertical stroke that spans the staff from top to bottom, each labelled at its foot with the ruler position it stands at. Some of these are barlines and some are note stems. Image analysis cannot tell those apart — that is why you are being asked. A stem carries a notehead on it; a barline carries nothing and touches no note.
+
+So do not measure where the barlines are. Decide which of the MARKED strokes are barlines, and use the position printed on that mark. If you can see a barline the marking missed, say so in notes_to_human — but do not invent a position between the marks.
+
+Report ONLY measures whose opening AND closing barlines are both visible in this slice. A measure running off either edge is another slice's job — leave it out entirely rather than guessing at its missing half.
+
+For each measure you do report, add two extra fields:
+  "start_tick" — the printed position of the marked stroke its opening barline is
+  "end_tick"   — the printed position of the marked stroke its closing barline is
+
+Set "measure_number" to null. The tick positions identify the measures; numbering them within a slice would be wrong, because this slice does not start at the beginning of the piece.`;
+
+/**
+ * Stitch the slices back into one transcription.
+ *
+ * The slices overlap on purpose, so the same measure genuinely arrives twice
+ * and one of the two copies has to go. Tick ranges make that a comparison of
+ * positions rather than a comparison of note lists, which matters because the
+ * two reads of an overlapped measure are exactly the ones most likely to
+ * disagree about its contents.
+ */
+function mergeSlices(reads) {
+  const dated = [], undated = [];
+  for (const r of reads) {
+    for (const m of (r.measures ?? [])) {
+      const s = Number(m.start_tick), e = Number(m.end_tick);
+      if (Number.isFinite(s) && Number.isFinite(e) && e > s) dated.push({ m, s, e });
+      else undated.push(m);
+    }
+  }
+  dated.sort((a, b) => a.s - b.s || a.e - b.e);
+  const kept = [];
+  let duplicates = 0;
+  for (const item of dated) {
+    const clash = kept.find(k => {
+      const lap = Math.min(k.e, item.e) - Math.max(k.s, item.s);
+      return lap > 0.5 * Math.min(k.e - k.s, item.e - item.s);
+    });
+    if (clash) { duplicates++; continue; }
+    kept.push(item);
+  }
+  // A field the slices disagree on is decided by count, not by whichever slice
+  // happened to be read first.
+  const vote = (field, fallback) => {
+    const tally = new Map();
+    for (const r of reads) { const v = r[field]; if (v == null) continue;
+      tally.set(v, (tally.get(v) ?? 0) + 1); }
+    let best = fallback, hits = 0;
+    for (const [v, n] of tally) if (n > hits) { best = v; hits = n; }
+    return best;
+  };
+  return {
+    clef: vote('clef', 'treble'),
+    key_signature: vote('key_signature', null),
+    time_signature: vote('time_signature', null),
+    tempo_marking: vote('tempo_marking', null),
+    bpm_hint: vote('bpm_hint', null),
+    measures: kept.map((k, i) => Object.assign({}, k.m, { measure_number: i + 1 })),
+    notes_to_human: reads.map(r => r.notes_to_human).filter(Boolean).join(' '),
+    __slices: { kept: kept.length, duplicates, undated: undated.length },
+  };
+}
+
+/** Stage 0. Is this photograph worth spending a request on? */
+function captureGate(canvas) {
+  const { width: W, height: H } = canvas;
+  const d = canvas.getContext('2d', { willReadFrequently: true }).getImageData(0,0,W,H).data;
+  const grey = new Float32Array(W*H);
+  let blown = 0;
+  for (let i = 0; i < W*H; i++) {
+    grey[i] = 0.299*d[i*4] + 0.587*d[i*4+1] + 0.114*d[i*4+2];
+    if (grey[i] > 250) blown++;
+  }
+  // Blur: variance of the Laplacian. A sharp page has strong second
+  // derivatives at every stem and staff line; a soft one does not.
+  let sum = 0, sumSq = 0, n = 0;
+  for (let y = 1; y < H-1; y++) for (let x = 1; x < W-1; x++) {
+    const l = 4*grey[y*W+x] - grey[(y-1)*W+x] - grey[(y+1)*W+x] - grey[y*W+x-1] - grey[y*W+x+1];
+    sum += l; sumSq += l*l; n++;
+  }
+  const lapVar = sumSq/n - (sum/n)**2;
+  return {
+    sharpness: Math.round(lapVar),
+    // Thresholds from measuring this repo's fixtures and the user's photo,
+    // not from a paper. They are a starting point to be tuned, and the numbers
+    // are shown so a bad threshold is visible rather than silent.
+    sharpnessOk: lapVar > 120,
+    glare: +(blown / (W*H) * 100).toFixed(2),
+    glareOk: blown / (W*H) < 0.02,
+  };
+}
+
+/** Stage 0/1. The rotation that makes the staff lines horizontal. */
+function findSkew(canvas, range = 4, coarse = 0.5) {
+  const score = (angle) => {
+    const W = 800, H = Math.round(canvas.height * W / canvas.width);
+    const c = document.createElement('canvas'); c.width = W; c.height = H;
+    const ctx = c.getContext('2d', { willReadFrequently: true });
+    ctx.translate(W/2,H/2); ctx.rotate(angle*Math.PI/180); ctx.translate(-W/2,-H/2);
+    ctx.drawImage(canvas, 0, 0, W, H);
+    const d = ctx.getImageData(0,0,W,H).data;
+    const proj = new Int32Array(H);
+    for (let y = 0; y < H; y++) {
+      let dark = 0;
+      for (let x = 0; x < W; x++) {
+        const g = 0.299*d[(y*W+x)*4] + 0.587*d[(y*W+x)*4+1] + 0.114*d[(y*W+x)*4+2];
+        if (g < 140) dark++;
+      }
+      proj[y] = dark;
+    }
+    // Sharpness, not peak: a deskewed page has tall narrow spikes where the
+    // staff lines are, and variance measures exactly that.
+    const mu = proj.reduce((a,b)=>a+b,0)/H;
+    return proj.reduce((a,b)=>a+(b-mu)*(b-mu),0)/H;
+  };
+  let best = 0, bestScore = -1;
+  for (let a = -range; a <= range; a += coarse) {
+    const v = score(a); if (v > bestScore) { bestScore = v; best = a; }
+  }
+  for (let a = best-coarse; a <= best+coarse; a += 0.1) {
+    const v = score(a); if (v > bestScore) { bestScore = v; best = a; }
+  }
+  const flat = score(0);
+  return { angle: +best.toFixed(1), gain: +(bestScore/flat).toFixed(2) };
+}
+
+/** Stage 1. Rotate flat, then threshold against a local mean. */
+function preprocess(canvas, angle) {
+  const { width: W, height: H } = canvas;
+  const c = document.createElement('canvas'); c.width = W; c.height = H;
+  const ctx = c.getContext('2d', { willReadFrequently: true });
+  ctx.fillStyle = '#fff'; ctx.fillRect(0,0,W,H);
+  ctx.translate(W/2,H/2); ctx.rotate(-angle*Math.PI/180); ctx.translate(-W/2,-H/2);
+  ctx.drawImage(canvas, 0, 0);
+  ctx.setTransform(1,0,0,1,0,0);
+
+  const im = ctx.getImageData(0,0,W,H), d = im.data;
+  const grey = new Float32Array(W*H);
+  for (let i = 0; i < W*H; i++) grey[i] = 0.299*d[i*4] + 0.587*d[i*4+1] + 0.114*d[i*4+2];
+  // Integral image, so a window mean is four lookups regardless of radius.
+  const S = new Float64Array((W+1)*(H+1));
+  for (let y=0;y<H;y++) for (let x=0;x<W;x++)
+    S[(y+1)*(W+1)+(x+1)] = grey[y*W+x] + S[y*(W+1)+(x+1)] + S[(y+1)*(W+1)+x] - S[y*(W+1)+x];
+  const R = Math.max(8, Math.round(Math.min(W,H)/90));
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+    const x0=Math.max(0,x-R), y0=Math.max(0,y-R), x1=Math.min(W,x+R+1), y1=Math.min(H,y+R+1);
+    const mean = (S[y1*(W+1)+x1]-S[y0*(W+1)+x1]-S[y1*(W+1)+x0]+S[y0*(W+1)+x0]) / ((x1-x0)*(y1-y0));
+    // Global thresholding fails here: a hand-held photo is lit from one side
+    // and the paper is far brighter at one corner than the other.
+    const v = grey[y*W+x] < mean - 10 ? 0 : 255;
+    const i = (y*W+x)*4; d[i]=d[i+1]=d[i+2]=v; d[i+3]=255;
+  }
+  ctx.putImageData(im, 0, 0);
+  return c;
+}
+
+/** Stage 3. Everything that can be decided without a second opinion. */
+function constraints(score) {
+  const findings = validateMeasures(score);
+  const out = { findings, beats: findings.filter(f=>f.is_problem),
+    gaps: numberingGaps(score), repeats: repeatedRuns(score),
+    pickup: null, repeatBalance: [] };
+
+  // Pickup and final measure must complement, or the short opening was a
+  // dropped note rather than an anacrusis — which matters, because
+  // validateMeasures forgives it on the assumption that it was one.
+  if (findings.length >= 3 && findings[0].verdict === 'pickup') {
+    const meter = findings[0].expected_beats;
+    const total = findings[0].actual_beats + findings[findings.length-1].actual_beats;
+    if (meter !== null && Math.abs(total - meter) > TOLERANCE) {
+      out.pickup = `measure ${findings[0].measure_number} is short `
+        + `(${findings[0].actual_beats} of ${meter}) and was allowed as a pickup, but the last `
+        + `measure is ${findings[findings.length-1].actual_beats} rather than the `
+        + `${meter - findings[0].actual_beats} that would complete it`;
+    }
+  }
+
+  const numbers = new Set((score.measures ?? []).map(m => m.measure_number));
+  const reps = score.repeats ?? [];
+  for (const r of reps) {
+    if (r.end_measure < r.start_measure)
+      out.repeatBalance.push(`${r.type} runs backwards, ${r.start_measure} to ${r.end_measure}`);
+    for (const [edge, label] of [[r.start_measure,'start'],[r.end_measure,'end']])
+      if (numbers.size && !numbers.has(edge))
+        out.repeatBalance.push(`${r.type} ${label}s at measure ${edge}, which is not in the score`);
+  }
+  const firsts = reps.filter(r=>r.type==='first_ending').length;
+  const seconds = reps.filter(r=>r.type==='second_ending').length;
+  if (firsts !== seconds)
+    out.repeatBalance.push(`${firsts} first ending(s) against ${seconds} second — endings come in pairs`);
+  return out;
+}
+
+/** Stage 2/4. Two reads, aligned and scored measure by measure. */
+function agree(a, b) {
+  const key = (m) => (m.notes ?? []).map(n => `${n.pitch}:${n.duration}`).join(',');
+  const A = a?.measures ?? [], B = b?.measures ?? [];
+  const ca = constraints(a), cb = b ? constraints(b) : null;
+  const rows = [];
+  const n = Math.max(A.length, B.length);
+  for (let i = 0; i < n; i++) {
+    const ma = A[i], mb = B[i];
+    const fa = ca.findings[i], fb = cb?.findings?.[i];
+    const bothHave = Boolean(ma && mb);
+    // Aligned by position, not by measure_number. The numbers are a label the
+    // model chose and two reads can label the same bar differently; position
+    // is what the two lists actually share.
+    const same = bothHave && key(ma) === key(mb);
+    const rhythmSame = bothHave &&
+      (ma.notes??[]).map(n=>n.duration).join(',') === (mb.notes??[]).map(n=>n.duration).join(',');
+    const aOk = fa ? !fa.is_problem : false;
+    const bOk = fb ? !fb.is_problem : false;
+
+    let status, why;
+    if (!b) { status = aOk ? 'amber' : 'red'; why = aOk ? 'one read only' : 'one read, and it fails'; }
+    else if (!bothHave) { status = 'red'; why = 'only one read produced this measure'; }
+    else if (same && aOk && bOk) { status = 'green'; why = 'both reads agree and both pass'; }
+    else if (rhythmSame && aOk && bOk) { status = 'green'; why = 'rhythms agree and both pass — pitch differs, which the analysis does not read'; }
+    else if (same) { status = 'amber'; why = 'reads agree but a constraint fails'; }
+    else if (aOk && bOk) { status = 'amber'; why = 'reads differ, both internally valid'; }
+    else { status = 'red'; why = 'reads differ and at least one fails'; }
+    rows.push({ index: i, number: ma?.measure_number ?? mb?.measure_number ?? i+1,
+                status, why, a: fa, b: fb });
+  }
+  return { rows, ca, cb };
+}
+
+// ===========================================================================
+// Ground truth, and what to do with it
+//
+// The bake-off measured schema-validity, self-reported confidence, latency and
+// cost — never whether the notes were right, because nothing in the repo says
+// what right is. So "it makes things up" stays an impression, and every prompt
+// or model change after it is guesswork.
+//
+// The way out is cheaper than it looks. `alignment.py` reads `note.pitch` in
+// exactly one place — `is_rest = note.pitch === 'rest'` — and builds its whole
+// expected timeline from durations. So a ground truth that covers what the
+// product actually consumes is **rhythm only**: roughly half the values of a
+// full transcription, and none of the pitch-naming that makes transcription
+// slow.
+// ===========================================================================
+
+//: Shorthand a musician can type faster than they can think about it.
+//: `w h q e s t` for whole, half, quarter, eighth, sixteenth, thirty-second;
+//: a trailing `.` dots it; a trailing `r` makes it a rest. Measures split on
+//: `|`, notes on whitespace.
+const SHORTHAND = { w:'whole', h:'half', q:'quarter', e:'eighth', s:'sixteenth', t:'thirty_second' };
+
+function parseRhythm(text) {
+  const measures = [], errors = [];
+  text.split('|').forEach((bar, bi) => {
+    const tokens = bar.trim().split(/\s+/).filter(Boolean);
+    if (!tokens.length) return;
+    const notes = [];
+    for (const tok of tokens) {
+      const m = /^([whqest])(\.?)(r?)$/i.exec(tok);
+      if (!m) { errors.push(`measure ${bi+1}: "${tok}" is not a duration`); continue; }
+      const base = SHORTHAND[m[1].toLowerCase()];
+      const duration = m[2] ? `dotted_${base}` : base;
+      if (!(duration in DURATION_BEATS)) {
+        errors.push(`measure ${bi+1}: "${tok}" — ${duration} is not in the schema`);
+        continue;
+      }
+      notes.push({ duration, rest: Boolean(m[3]) });
+    }
+    measures.push(notes);
+  });
+  return { measures, errors };
+}
+
+/** Levenshtein over duration tokens — how many edits turn one bar into another. */
+function editDistance(a, b) {
+  const m = a.length, n = b.length;
+  let prev = Array.from({ length: n + 1 }, (_, j) => j);
+  for (let i = 1; i <= m; i++) {
+    const cur = [i];
+    for (let j = 1; j <= n; j++) {
+      cur[j] = a[i-1] === b[j-1] ? prev[j-1]
+        : 1 + Math.min(prev[j-1], prev[j], cur[j-1]);
+    }
+    prev = cur;
+  }
+  return prev[n];
+}
+
+/**
+ * Score a transcription against what the page actually says.
+ *
+ * Reported as a **note error rate** — edits divided by true notes, the way
+ * speech recognition reports word error rate — because a percentage of
+ * measures "correct" hides how wrong the wrong ones were, and one dropped note
+ * in a measure costs the same as an entirely invented bar under that metric.
+ *
+ * Measures are aligned by position. Aligning by measure number would let a
+ * mis-numbered transcription score well by comparing the wrong bars, and
+ * mis-numbering is one of the failures being measured.
+ */
+function scoreAgainstTruth(score, truth) {
+  const got = (score.measures ?? []).map(m =>
+    (m.notes ?? []).map(n => (String(n.pitch).toLowerCase() === 'rest' ? 'R:' : '') + n.duration));
+  const want = truth.measures.map(m => m.map(n => (n.rest ? 'R:' : '') + n.duration));
+
+  let edits = 0, trueNotes = 0, exact = 0;
+  const rows = [];
+  const n = Math.max(got.length, want.length);
+  for (let i = 0; i < n; i++) {
+    const g = got[i] ?? [], w = want[i] ?? [];
+    const d = editDistance(g, w);
+    edits += d; trueNotes += w.length;
+    if (d === 0 && w.length) exact++;
+    rows.push({ index: i, got: g.length, want: w.length, edits: d,
+      missing: !want[i], extra: !got[i] });
+  }
+  return {
+    rows, edits, trueNotes, exactMeasures: exact,
+    measuresGot: got.length, measuresWant: want.length,
+    noteErrorRate: trueNotes ? +(edits / trueNotes * 100).toFixed(1) : null,
+    measureAccuracy: want.length ? +(exact / want.length * 100).toFixed(0) : null,
+  };
+}
+
+// --- providers -------------------------------------------------------------
+/**
+ * Running out of room mid-answer, said in those words.
+ *
+ * This is the failure that made Claude look broken. The two callers were not
+ * symmetric — Gemini got 16000 output tokens and Claude 4000 — so a dense page
+ * transcribed fine on one and returned JSON cut off mid-array on the other. All
+ * the user saw was a parse error about an unexpected end of input, which points
+ * at the bench rather than at the ceiling that actually caused it. Both are on
+ * 16000 now, and if it happens again it says so.
+ */
+const TRUNCATED = 'the answer ran past the output limit and arrived cut in half — '
+  + 'the page is too dense for one read. Crop to a single staff, or turn on the pitch grid, '
+  + 'which reads a few measures at a time.';
+
+/**
+ * Read a Server-Sent Events body as it arrives.
+ *
+ * Both providers stream the same way and neither SDK is available here — the
+ * bench is one file you open from disk — so this is the shared plumbing. The
+ * point of streaming is not speed: it is that the reasoning shows up while it
+ * is happening rather than as a paragraph that appears after a long silence.
+ */
+async function* sse(res) {
+  const reader = res.body.getReader(), dec = new TextDecoder();
+  let buf = '';
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buf += dec.decode(value, { stream: true });
+    let cut;
+    while ((cut = buf.indexOf('\n\n')) >= 0) {
+      const frame = buf.slice(0, cut); buf = buf.slice(cut + 2);
+      for (const line of frame.split('\n')) {
+        if (!line.startsWith('data:')) continue;
+        const payload = line.slice(5).trim();
+        if (!payload || payload === '[DONE]') continue;
+        try { yield JSON.parse(payload); } catch { /* keep-alive or partial */ }
+      }
+    }
+  }
+}
+
+/**
+ * Gemini, streamed, with the thinking summary switched on.
+ *
+ * `thinkingBudget: -1` lets the model decide how long to think; `includeThoughts`
+ * is what makes any of it visible. Without the second flag the first is invisible
+ * from outside — you pay for the thinking and see none of it.
+ */
+async function callGeminiStream(model, key, b64, mime, extra, think, on) {
+  const res = await fetchWithin(
+    `https://generativelanguage.googleapis.com/v1beta/models/${model.model}:streamGenerateContent?alt=sse`,
+    { method:'POST',
+      headers:{'Content-Type':'application/json','x-goog-api-key':key},
+      body: JSON.stringify({
+        contents:[{parts:[{inline_data:{mime_type:mime,data:b64}},
+          {text: extra ? PROMPT + '\n\n' + extra : PROMPT}]}],
+        // Same reasoning as the Claude caller: thinking is billed against the
+        // output budget, so it gets its own headroom rather than eating the
+        // answer's.
+        generationConfig:{response_mime_type:'application/json',
+          maxOutputTokens: think ? 48000 : 16000,
+          thinkingConfig:{thinkingBudget: think ? -1 : 0, includeThoughts: !!think}},
+      })});
+  if (!res.ok) {
+    const body = await res.json().catch(() => null);
+    throw new Error(body?.error?.message ?? `HTTP ${res.status}`);
+  }
+  let text = '', input = 0, output = 0, finish = null;
+  for await (const chunk of sse(res)) {
+    if (chunk.error) throw new Error(chunk.error.message ?? 'stream error');
+    for (const part of chunk?.candidates?.[0]?.content?.parts ?? []) {
+      if (typeof part.text !== 'string') continue;
+      if (part.thought) on?.thinking?.(part.text);
+      else { text += part.text; on?.text?.(part.text); }
+    }
+    const fin = chunk?.candidates?.[0]?.finishReason;
+    if (fin && fin !== 'STOP') finish = fin;
+    const u = chunk.usageMetadata;
+    if (u) { input = u.promptTokenCount ?? input;
+             output = (u.candidatesTokenCount ?? 0) + (u.thoughtsTokenCount ?? 0) || output; }
+  }
+  if (finish === 'MAX_TOKENS') throw new Error(TRUNCATED);
+  if (finish) throw new Error(`the model stopped early: ${finish}`);
+  if (!text) throw new Error('the stream carried no answer, only thinking');
+  return { text, input, output };
+}
+
+/**
+ * The schema, handed to Claude as a tool rather than described in prose.
+ *
+ * Gemini has `response_mime_type: application/json` and simply cannot answer in
+ * prose. Claude had no equivalent here, and on the annotated slices it started
+ * narrating instead — "Looking at the image, I need to identify the staff..." —
+ * which arrives as a JSON parse error complaining about the letter L. That is
+ * not a prompt problem to be argued with; the API has a mechanism for it.
+ * Forcing a tool call makes prose unrepresentable.
+ *
+ * Deliberately loose. It exists to guarantee the *shape* of the answer, not to
+ * second-guess the prompt, which is the backend's and stays the source of
+ * truth for what the fields mean.
+ */
+const TRANSCRIPTION_TOOL = {
+  name: 'transcription',
+  description: 'Return the transcription of the sheet music in the image.',
+  input_schema: {
+    type: 'object',
+    properties: {
+      time_signature: { type: ['string', 'null'] },
+      key_signature: { type: ['string', 'null'] },
+      tempo_marking: { type: ['string', 'null'] },
+      bpm_hint: { type: ['number', 'null'] },
+      clef: { type: ['string', 'null'] },
+      ocr_confidence: { type: ['number', 'null'] },
+      notes_to_human: { type: ['string', 'null'] },
+      measures: {
+        type: 'array',
+        items: {
+          type: 'object',
+          properties: {
+            measure_number: { type: ['integer', 'null'] },
+            start_tick: { type: ['number', 'null'] },
+            end_tick: { type: ['number', 'null'] },
+            notes: {
+              type: 'array',
+              items: {
+                type: 'object',
+                properties: {
+                  pitch: { type: ['string', 'null'] },
+                  duration: { type: ['string', 'null'] },
+                  articulation: { type: ['string', 'null'] },
+                  tied_to_next: { type: ['boolean', 'null'] },
+                  dynamics: { type: ['string', 'null'] },
+                },
+                required: ['pitch', 'duration'],
+              },
+            },
+            slurs: { type: 'array', items: { type: 'object' } },
+          },
+          required: ['notes'],
+        },
+      },
+      repeats: { type: 'array', items: { type: 'object' } },
+    },
+    required: ['measures'],
+  },
+};
+
+/**
+ * Claude, streamed, with adaptive thinking and a summary of it.
+ *
+ * `budget_tokens` is gone on these models and returns a 400; adaptive thinking
+ * replaces it. `display` matters more than it looks: on Opus 4.7 the default is
+ * "omitted", which streams thinking blocks with the text stripped out — the
+ * model reasons, you are billed, and the panel sits empty.
+ */
+async function callClaudeStream(model, key, b64, mime, extra, think, on) {
+  const res = await fetchWithin('https://api.anthropic.com/v1/messages',
+    { method:'POST',
+      headers:{'Content-Type':'application/json','x-api-key':key,
+        'anthropic-version':'2023-06-01',
+        'anthropic-dangerous-direct-browser-access':'true'},
+      // Thinking is billed against max_tokens, and on an annotated slice it is
+      // not cheap: 13,000 tokens went on one slice of a real page, most of it
+      // the model arguing with itself about which vertical strokes were
+      // barlines. At 16,000 the answer that follows has almost no room left and
+      // the next slice truncated outright. Thinking gets its own headroom.
+      body: JSON.stringify({ model: model.model, max_tokens: think ? 48000 : 16000, stream: true,
+        ...(think ? { thinking: { type: 'adaptive', display: 'summarized' } } : {}),
+        tools: [TRANSCRIPTION_TOOL],
+        // Thinking and a forced tool choice cannot be combined, so when thinking
+        // is on the tool is offered rather than required — the schema still
+        // steers the answer, and the prose guard falls back to stripFences.
+        ...(think ? {} : { tool_choice: { type: 'tool', name: 'transcription' } }),
+        messages:[{role:'user',content:[
+          {type:'image',source:{type:'base64',media_type:mime,data:b64}},
+          {type:'text',text: extra ? PROMPT + '\n\n' + extra : PROMPT}]}]})});
+  if (!res.ok) {
+    const body = await res.json().catch(() => null);
+    throw new Error(body?.error?.message ?? `HTTP ${res.status}`);
+  }
+  let text = '', toolJson = '', input = 0, output = 0, blockType = null, stopReason = null;
+  for await (const ev of sse(res)) {
+    if (ev.type === 'error') throw new Error(ev.error?.message ?? 'stream error');
+    if (ev.type === 'message_start') input = ev.message?.usage?.input_tokens ?? 0;
+    if (ev.type === 'content_block_start') blockType = ev.content_block?.type;
+    if (ev.type === 'content_block_delta') {
+      const d = ev.delta;
+      if (d?.type === 'thinking_delta') on?.thinking?.(d.thinking ?? '');
+      // The tool call carries the answer, streamed as fragments of JSON.
+      else if (d?.type === 'input_json_delta') {
+        toolJson += d.partial_json ?? ''; on?.text?.(d.partial_json ?? '');
+      }
+      // Only text blocks carry a prose answer. Reading content[0] instead, as
+      // this did before, returns the thinking block the moment thinking is on.
+      else if (d?.type === 'text_delta' && blockType === 'text') {
+        text += d.text ?? ''; on?.text?.(d.text ?? '');
+      }
+    }
+    if (ev.type === 'message_delta') {
+      output = ev.usage?.output_tokens ?? output;
+      stopReason = ev.delta?.stop_reason ?? stopReason;
+    }
+  }
+  if (stopReason === 'max_tokens') throw new Error(TRUNCATED);
+  if (stopReason === 'refusal') throw new Error('the model declined to answer this request');
+  const answer = toolJson || text;
+  if (!answer) throw new Error('the stream carried no answer, only thinking');
+  if (!toolJson && !/^\s*[[{`]/.test(answer)) {
+    // Only reachable with thinking on, where the tool can be offered but not
+    // required. Say which of the two it is rather than leaving a parse error
+    // about the letter L to be interpreted.
+    throw new Error('the model wrote prose instead of filling in the schema'
+      + (think ? ' — turn thinking off, which lets the bench require the schema '
+               + 'rather than merely offer it' : '')
+      + `. It began: ${answer.slice(0, 160)}`);
+  }
+  return { text: answer, input, output };
+}
+
+async function callGemini(model, key, b64, mime, extra, think) {
+  const res = await fetchWithin(
+    `https://generativelanguage.googleapis.com/v1beta/models/${model.model}:generateContent`,
+    { method:'POST',
+      headers:{'Content-Type':'application/json','x-goog-api-key':key},
+      body: JSON.stringify({
+        contents:[{parts:[{inline_data:{mime_type:mime,data:b64}},
+          {text: extra ? PROMPT + '\n\n' + extra : PROMPT}]}],
+        // Mirrors GenerateContentConfig in gemini_provider.py: JSON mode, and
+        // thinking off — 2.5 bills thinking tokens against the output budget
+        // and OCR needs no internal reasoning.
+        generationConfig:{response_mime_type:'application/json', maxOutputTokens:16000,
+          // -1 lets the model decide how much to think; 0 turns it off, which
+          // is what the backend does. Toggled here so the assumption can be
+          // measured rather than inherited.
+          thinkingConfig:{thinkingBudget: think ? -1 : 0}},
+      })});
+  const body = await res.json();
+  if (!res.ok) throw new Error(body?.error?.message ?? `HTTP ${res.status}`);
+  const text = body?.candidates?.[0]?.content?.parts?.[0]?.text;
+  if (!text) throw new Error('empty response text');
+  const u = body.usageMetadata ?? {};
+  return { text, input: u.promptTokenCount ?? 0,
+           output: (u.candidatesTokenCount ?? 0) + (u.thoughtsTokenCount ?? 0) };
+}
+
+async function callClaude(model, key, b64, mime, extra) {
+  const res = await fetchWithin('https://api.anthropic.com/v1/messages',
+    { method:'POST',
+      headers:{'Content-Type':'application/json','x-api-key':key,
+        'anthropic-version':'2023-06-01',
+        // Without this the API refuses a browser origin outright.
+        'anthropic-dangerous-direct-browser-access':'true'},
+      body: JSON.stringify({ model: model.model, max_tokens: 4000,
+        messages:[{role:'user',content:[
+          {type:'image',source:{type:'base64',media_type:mime,data:b64}},
+          {type:'text',text: extra ? PROMPT + '\n\n' + extra : PROMPT}]}]})});
+  const body = await res.json();
+  if (!res.ok) throw new Error(body?.error?.message ?? `HTTP ${res.status}`);
+  const text = body?.content?.[0]?.text;
+  if (!text) throw new Error('no text in the first content part');
+  return { text, input: body.usage?.input_tokens ?? 0, output: body.usage?.output_tokens ?? 0 };
+}
+
+/** Claude sometimes fences JSON despite the prompt forbidding it — same strip as the backend. */
+function stripFences(t) {
+  const s = t.trim();
+  if (!s.startsWith('```')) return s;
+  return s.replace(/^```(?:json)?\s*/,'').replace(/\s*```$/,'').trim();
+}
+
+/**
+ * Turn whatever was dropped into something the chosen model will accept.
+ *
+ * Re-encoding through a canvas does three jobs at once: it converts HEIC on a
+ * browser that can decode it, it shrinks a 12-megapixel phone photograph to
+ * something worth paying for, and it strips EXIF — which matters because an
+ * iPhone writes orientation into EXIF rather than the pixels, and a page that
+ * arrives on its side reads as gibberish.
+ *
+ * The decode is the browser\'s, so HEIC works wherever the browser can already
+ * open one — Safari on macOS and iOS. Chrome and Firefox cannot, and rather
+ * than fail there, a HEIC goes to Gemini untouched, since Gemini accepts the
+ * format directly. Only Claude plus a non-Safari browser has no route, and
+ * that case says so in those terms instead of returning an API error about an
+ * invalid request.
+ */
+async function normalise(file, vendor, crop) {
+  const accepts = VENDOR_ACCEPTS[vendor];
+  const looksHeic = /heic|heif/i.test(file.type) || /\.hei[cf]$/i.test(file.name);
+
+  try {
+    const bitmap = await createImageBitmap(file);
+    // `crop` is fractions of the source, so it survives the preview being
+    // displayed at whatever size fits the page.
+    const sx = Math.round((crop?.x ?? 0) * bitmap.width);
+    const sy = Math.round((crop?.y ?? 0) * bitmap.height);
+    const sw = Math.round((crop?.w ?? 1) * bitmap.width);
+    const sh = Math.round((crop?.h ?? 1) * bitmap.height);
+    const scale = Math.min(1, MAX_EDGE / Math.max(sw, sh));
+    const w = Math.round(sw * scale), h = Math.round(sh * scale);
+    const canvas = document.createElement('canvas');
+    canvas.width = w; canvas.height = h;
+    canvas.getContext('2d').drawImage(bitmap, sx, sy, sw, sh, 0, 0, w, h);
+    const cropped = sw < bitmap.width || sh < bitmap.height;
+    bitmap.close?.();
+    const blob = await new Promise((res) => canvas.toBlob(res, 'image/jpeg', 0.92));
+    if (!blob) throw new Error('canvas produced no image');
+    // A separate, uncropped preview for the crop stage — you cannot choose a
+    // different staff from a picture of the one you already chose.
+    let full = null;
+    if (accepts.includes('image/jpeg')) {
+      const fb = await createImageBitmap(file);
+      const fs2 = Math.min(1, 1400 / Math.max(fb.width, fb.height));
+      const fc = document.createElement('canvas');
+      fc.width = Math.round(fb.width * fs2); fc.height = Math.round(fb.height * fs2);
+      fc.getContext('2d').drawImage(fb, 0, 0, fc.width, fc.height);
+      fb.close?.();
+      full = fc.toDataURL('image/jpeg', 0.85);
+    }
+    return {
+      blob, mime: 'image/jpeg', width: w, height: h, full,
+      converted: looksHeic || scale < 1,
+      note: [cropped ? 'cropped' : null,
+             looksHeic ? 'converted from HEIC' : null,
+             scale < 1 ? 'scaled down' : null].filter(Boolean).join(', ')
+             + ` — sending ${w}×${h}`,
+    };
+  } catch (e) {
+    // The browser could not decode it. HEIC on anything but Safari, usually.
+    if (looksHeic && accepts.includes('image/heic')) {
+      return {
+        blob: file, mime: 'image/heic', width: null, height: null, converted: false,
+        note: 'sent as HEIC — this browser cannot open one, but Gemini accepts them',
+      };
+    }
+    if (looksHeic) {
+      throw new Error(
+        'This browser cannot open a HEIC, and Claude does not accept the format. '
+        + 'Either open this page in Safari, pick a Gemini model, or set the iPhone to '
+        + 'Settings → Camera → Formats → Most Compatible so it shoots JPEG.');
+    }
+    if (!accepts.includes(file.type)) {
+      throw new Error(`${file.type || 'that file'} is not an image this model accepts.`);
+    }
+    return { blob: file, mime: file.type, width: null, height: null, converted: false, note: '' };
+  }
+}
+
+/**
+ * The chosen file at full resolution, cropped but not shrunk.
+ *
+ * Everything else here goes through `normalise`, which caps the long edge at
+ * 2000px because that is all a model keeps and the rest is billed for nothing.
+ * Stage 1b is the exception: it re-renders slices at about 1450px each, so a
+ * fifth of a 2000px photograph arrives as 400 real pixels stretched to 1450 —
+ * an enlargement of detail that was thrown away one step earlier. Measuring a
+ * staff whose lines are two pixels apart failed for the same reason before the
+ * resolution was put back.
+ */
+async function fullResCanvas(file, box, maxEdge) {
+  const bitmap = await createImageBitmap(file);
+  const sx = Math.round((box?.x ?? 0) * bitmap.width);
+  const sy = Math.round((box?.y ?? 0) * bitmap.height);
+  const sw = Math.round((box?.w ?? 1) * bitmap.width);
+  const sh = Math.round((box?.h ?? 1) * bitmap.height);
+  const scale = Math.min(1, (maxEdge || 4200) / Math.max(sw, sh));
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.round(sw * scale); canvas.height = Math.round(sh * scale);
+  canvas.getContext('2d').drawImage(bitmap, sx, sy, sw, sh, 0, 0, canvas.width, canvas.height);
+  bitmap.close?.();
+  return canvas;
+}
+
+const toBase64 = (blob) => new Promise((resolve, reject) => {
+  const r = new FileReader();
+  r.onload = () => resolve(String(r.result).split(',')[1]);
+  r.onerror = () => reject(new Error('could not read the file'));
+  r.readAsDataURL(blob);
+});
+
+// --- page ------------------------------------------------------------------
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s).replace(/[<&>]/g, (c) => ({'<':'&lt;','&':'&amp;','>':'&gt;'}[c]));
+let chosen = null;   // the File exactly as picked
+let prepared = null; // what normalise() made of it for the current vendor
+
+MODELS.forEach((m, i) => {
+  const o = document.createElement('option');
+  o.value = i; o.textContent = `${m.name}  ·  ${m.vendor}`;
+  $('model').appendChild(o);
+});
+
+function currentModel() { return MODELS[+$('model').value]; }
+function keyStorageId() { return `intempo.key.${currentModel().vendor}`; }
+
+function syncVendor() {
+  const m = currentModel();
+  $('key').value = localStorage.getItem(keyStorageId()) ?? '';
+  $('keyhint').textContent = m.vendor === 'google'
+    ? 'A Google AI Studio key — aistudio.google.com/apikey'
+    : 'An Anthropic key — console.anthropic.com, starts sk-ant-';
+  $('host').textContent = m.vendor === 'google'
+    ? 'generativelanguage.googleapis.com' : 'api.anthropic.com';
+  // The same photograph may be converted for one vendor and passed through for
+  // another, so re-prepare rather than assume the last result still applies.
+  if (chosen) { void prepare(); } else { refresh(); }
+}
+$('model').addEventListener('change', syncVendor);
+$('key').addEventListener('input', () => {
+  try { localStorage.setItem(keyStorageId(), $('key').value.trim()); } catch (e) { /* private window */ }
+  refresh();
+});
+
+function refresh() { $('go').disabled = !(prepared && $('key').value.trim()); }
+
+async function accept(file) {
+  // Not `file.type.startsWith('image/')`: a HEIC off an iPhone often arrives
+  // with an empty type, and rejecting it here would be rejecting exactly the
+  // file this bench exists to read.
+  if (!file) return;
+  chosen = file;
+  crop = null;
+  await prepare();
+}
+
+/**
+ * Normalise the chosen file for the current vendor and show what will be sent.
+ *
+ * Re-run when the model changes, because the same photograph may be converted
+ * for one vendor and passed through for another.
+ */
+async function prepare() {
+  if (!chosen) return;
+  prepared = null;
+  $('drop').innerHTML = `<span class="spin"></span>preparing ${esc(chosen.name)}…`;
+  try {
+    prepared = await normalise(chosen, currentModel().vendor, crop);
+    // The preview is of the *prepared* image, not the original — a browser
+    // that cannot decode a HEIC cannot display one either, so previewing the
+    // original would show a broken image for the file it is about to send.
+    const url = prepared.mime === 'image/heic' ? null : URL.createObjectURL(prepared.blob);
+    // The crop stage shows the *whole* page, since that is what you are
+    // choosing from; the drop zone shows what will actually be sent.
+    if (prepared.full) showCropStage(prepared.full);
+    else { $('cropstage').hidden = true; }
+    const size = (prepared.blob.size / 1024).toFixed(0);
+    $('drop').innerHTML =
+      (url ? `<img src="${url}" alt="the page that will be sent">`
+           : `<div style="font-size:34px;line-height:1">🎼</div>
+              <div style="font-size:13px;margin-top:6px">no preview — this browser cannot open a HEIC</div>`)
+      + `<div style="margin-top:10px;font-size:12.5px;color:var(--faint)">`
+      + `${esc(chosen.name)} — ${size} KB${prepared.note ? `, ${esc(prepared.note)}` : ''}`
+      + ` — click to replace</div>`;
+    syncGridAvailability();
+  } catch (e) {
+    $('drop').innerHTML = `<div style="color:var(--bad);font-weight:500">${esc(e.message)}</div>
+      <div style="margin-top:10px;font-size:12.5px;color:var(--faint)">${esc(chosen.name)} — click to replace</div>`;
+  }
+  refresh();
+}
+/**
+ * Stage 1b needs pixels, so take the option away when there are none.
+ *
+ * Leaving it tickable meant the only signal was a refusal after the button was
+ * pressed — a fair error message arriving one step too late, on the file this
+ * bench most exists to read. A control that cannot work should look like one.
+ */
+function syncGridAvailability() {
+  const box = $('optGrid');
+  const dead = !!prepared && prepared.mime === 'image/heic';
+  box.disabled = dead;
+  if (dead) box.checked = false;
+  const note = $('gridUnavailable');
+  note.hidden = !dead;
+  $('gridClef').disabled = dead;
+}
+
+$('drop').addEventListener('click', () => $('file').click());
+$('drop').addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); $('file').click(); } });
+$('file').addEventListener('change', (e) => accept(e.target.files[0]));
+['dragenter','dragover'].forEach(t => $('drop').addEventListener(t, (e) => { e.preventDefault(); $('drop').classList.add('over'); }));
+['dragleave','drop'].forEach(t => $('drop').addEventListener(t, (e) => { e.preventDefault(); $('drop').classList.remove('over'); }));
+$('drop').addEventListener('drop', (e) => accept(e.dataTransfer.files[0]));
+
+// --- choosing one staff out of a page --------------------------------------
+//
+// Fractions of the source rather than pixels, so the box means the same thing
+// whatever size the preview happens to be displayed at.
+let crop = null;
+
+function showCropStage(objectUrl) {
+  const wrap = $('cropwrap');
+  wrap.innerHTML = `<img id="cropimg" alt="drag to choose one staff">
+    <div class="cropveil" hidden></div><div class="cropbox" hidden></div>`;
+  $('cropimg').src = objectUrl;
+  $('cropstage').hidden = false;
+  paintCrop();
+}
+
+function paintCrop() {
+  const img = $('cropimg'); if (!img) return;
+  const box = $('cropwrap').querySelector('.cropbox');
+  const veil = $('cropwrap').querySelector('.cropveil');
+  if (!crop) {
+    box.hidden = veil.hidden = true;
+    $('cropinfo').textContent = 'whole page — drag to choose one staff';
+    return;
+  }
+  const r = img.getBoundingClientRect();
+  box.hidden = veil.hidden = false;
+  Object.assign(box.style, {
+    left: `${crop.x * r.width}px`, top: `${crop.y * r.height}px`,
+    width: `${crop.w * r.width}px`, height: `${crop.h * r.height}px`,
+  });
+  // Punch the selection out of the veil so the chosen staff is the lit part.
+  veil.style.clipPath = `polygon(0 0,100% 0,100% 100%,0 100%,0 0,
+    ${crop.x * 100}% ${crop.y * 100}%,
+    ${(crop.x + crop.w) * 100}% ${crop.y * 100}%,
+    ${(crop.x + crop.w) * 100}% ${(crop.y + crop.h) * 100}%,
+    ${crop.x * 100}% ${(crop.y + crop.h) * 100}%,
+    ${crop.x * 100}% ${crop.y * 100}%)`;
+  $('cropinfo').textContent =
+    `${Math.round(crop.w * 100)}% × ${Math.round(crop.h * 100)}% of the page`;
+}
+
+(function wireCrop() {
+  const wrap = $('cropwrap');
+  let start = null;
+  const at = (e) => {
+    const img = $('cropimg'); const r = img.getBoundingClientRect();
+    const p = e.touches?.[0] ?? e;
+    return { x: Math.min(1, Math.max(0, (p.clientX - r.left) / r.width)),
+             y: Math.min(1, Math.max(0, (p.clientY - r.top) / r.height)) };
+  };
+  const begin = (e) => { if (!$('cropimg')) return; e.preventDefault(); start = at(e); };
+  const move = (e) => {
+    if (!start) return;
+    e.preventDefault();
+    const now = at(e);
+    crop = { x: Math.min(start.x, now.x), y: Math.min(start.y, now.y),
+             w: Math.abs(now.x - start.x), h: Math.abs(now.y - start.y) };
+    paintCrop();
+  };
+  const end = () => {
+    if (!start) return;
+    start = null;
+    // A stray click is not a selection. Below this it reads as "I meant the
+    // whole page" rather than "I meant a sliver".
+    if (crop && (crop.w < 0.03 || crop.h < 0.02)) crop = null;
+    paintCrop();
+    void prepare();
+  };
+  wrap.addEventListener('mousedown', begin); wrap.addEventListener('touchstart', begin, {passive:false});
+  window.addEventListener('mousemove', move); window.addEventListener('touchmove', move, {passive:false});
+  window.addEventListener('mouseup', end);    window.addEventListener('touchend', end);
+  window.addEventListener('resize', paintCrop);
+  $('cropreset').addEventListener('click', () => { crop = null; paintCrop(); void prepare(); });
+})();
+
+const TAG = {ok:'t-ok',short:'t-bad',long:'t-bad',empty:'t-bad',pickup:'t-neutral',unverifiable:'t-neutral'};
+
+$('go').addEventListener('click', async () => {
+  const model = currentModel(), key = $('key').value.trim();
+  const twoReads = $('optTwo').checked, doPre = $('optPre').checked, doRepair = $('optRepair').checked;
+  const doGrid = $('optGrid').checked;
+  $('go').disabled = true;
+  $('out').innerHTML = '';
+  $('trace').innerHTML = '';
+  const started = performance.now();
+  const tick = setInterval(() => {
+    $('status').innerHTML = `<span class="spin"></span>${stage} … `
+      + `${Math.round((performance.now() - started) / 1000)}s`;
+  }, 500);
+  let stage = 'reading the page';
+  const call = model.vendor === 'google' ? callGemini : callClaude;
+  let spent = 0, tokens = 0;
+
+  const think = $('optThink').checked;
+  const stream = model.vendor === 'google' ? callGeminiStream : callClaudeStream;
+
+  /**
+   * One read, narrated.
+   *
+   * Streamed rather than awaited whole, so the reasoning arrives while it is
+   * being produced. The old shape returned a parsed object after a silence of
+   * ten or fifteen seconds, which told you nothing about what the model had
+   * been doing with them.
+   */
+  const readOnce = async (blob, mime, extra, label) => {
+    const b64 = await toBase64(blob);
+    const t = traceOpen(label || 'Reading the page', null, model.name, 'model');
+    if (think) t.say('Thinking is on, and the summary is streamed below as it is produced.');
+    const onThinking = think ? t.thinking() : null;
+    let answer = '';
+    try {
+      const { text, input, output } = await stream(model, key, b64, mime, extra, think, {
+        thinking: (chunk) => onThinking?.(chunk),
+        text: (chunk) => { answer += chunk; },
+      });
+      spent += (input * model.input_price + output * model.output_price) / 1e6;
+      tokens += input + output;
+      const parsed = JSON.parse(stripFences(text));
+      const n = (parsed.measures ?? []).length;
+      t.done(`${n} measure${n === 1 ? '' : 's'} · ${input + output} tokens`);
+      return parsed;
+    } catch (e) {
+      // A model that returns something other than the JSON asked for is the
+      // single most common failure here, and "unexpected token" on its own
+      // hides what it actually said.
+      t.failed(answer && /JSON|token/i.test(e.message)
+        ? `${e.message} — it answered: ${answer.slice(0, 400)}`
+        : e.message);
+      throw e;
+    }
+  };
+
+  try {
+    // --- stage 0 + 1 -----------------------------------------------------
+    //
+    // Every free stage here needs real pixels, and on a HEIC outside Safari
+    // there are none: `normalise` falls back to shipping the file untouched
+    // because Gemini reads the format, but this browser still cannot open it.
+    // That used to abort the whole run with the browser's own "source image
+    // could not be decoded", before a single request was sent — the one file
+    // this bench most exists to read, refused by the part of it that costs
+    // nothing. The stages that need pixels now stand down and say why.
+    stage = 'checking the photograph';
+    const tOpen = traceOpen('The photograph', `${chosen.name}, ${(chosen.size/1024/1024).toFixed(1)} MB.`);
+    let base = null;
+    try {
+      const bmp = await createImageBitmap(prepared.blob);
+      base = document.createElement('canvas');
+      base.width = bmp.width; base.height = bmp.height;
+      base.getContext('2d').drawImage(bmp, 0, 0); bmp.close?.();
+    } catch {
+      base = null;
+    }
+    const undecodable = base === null
+      ? 'this browser cannot open a HEIC — open the bench in Safari, or set the '
+        + 'iPhone to Settings → Camera → Formats → Most Compatible so it shoots JPEG'
+      : null;
+
+    const gate = base ? captureGate(base) : null;
+    const skew = base ? findSkew(base) : null;
+    if (gate) {
+      tOpen.rows([['size', `${base.width}×${base.height}`],
+                  ['sharpness', String(gate.sharpness)],
+                  ['glare', `${gate.glare}%`],
+                  ['skew', `${skew.angle}°`]]);
+      tOpen.say(gate.sharpnessOk
+        ? 'Sharp enough to read. Sharpness is the variance of the Laplacian — a crisp page has '
+          + 'strong second derivatives at every stem and staff line, a soft one does not.'
+        : 'Soft. Everything downstream is measuring a blur, and the first thing to try is '
+          + 'another photograph rather than another model.');
+      tOpen.done();
+    } else {
+      tOpen.say(`No pixels: ${undecodable}. The stages that measure the image stand down; `
+        + 'the read still goes ahead, because Gemini opens the format even though the browser cannot.');
+      tOpen.done('not decoded');
+    }
+    await paint();
+    let sendCanvas = base, preNote = 'not applied';
+    if (doPre && !doGrid && base) {
+      stage = 'deskewing and binarizing';
+      sendCanvas = preprocess(base, skew.angle);
+      preNote = `deskewed ${skew.angle}°, binarized against a local mean`;
+    } else if (doPre && doGrid) {
+      // Stage 1b deskews from its own measurement of the staff and needs the
+      // grey photograph to do it. Binarizing first would hand it a mask.
+      preNote = 'skipped — stage 1b deskews from the staff itself';
+    } else if (doPre && !base) {
+      preNote = `skipped — ${undecodable}`;
+    }
+
+    // --- stage 1b --------------------------------------------------------
+    let gridInfo = null, slices = null, sliceReads = [];
+    if (doGrid) {
+      // Refuse here rather than quietly reading the page the ordinary way. The
+      // whole point of ticking this box is the annotated slices; a run that
+      // silently produced something else would be answering a question nobody
+      // asked, and billing for it.
+      if (undecodable) throw new Error(
+        `The pitch grid has to measure the staff in the image, and ${undecodable}.`);
+      stage = 'finding the staff';
+      const tSrc = traceOpen('Reading the file again, at full size', null);
+      const source = await fullResCanvas(chosen, crop, 4200);
+      tSrc.say(`${source.width}×${source.height}. Everything else here goes through a 2000px `
+        + 'copy, because that is all a model keeps. This stage cannot: it re-renders slices at '
+        + 'about 1450px each, so a fifth of a 2000px photograph would arrive as 400 real pixels '
+        + 'stretched to 1450 — enlarging detail that was thrown away one step earlier.');
+      tSrc.done();
+      await paint();
+
+      const sourceB64 = await toBase64(await new Promise(r => source.toBlob(r, 'image/png')));
+      gridInfo = await staffGrid(sourceB64, {});
+      // Replayed rather than streamed: the reader runs to completion in about a
+      // second, and threading a callback through it would buy nothing but a
+      // seam between the measuring code and the page it is measured for.
+      for (const st of gridInfo.steps) {
+        const t = traceOpen(st.title, st.detail);
+        if (st.series) t.series(st.series);
+        if (st.images) t.images(st.images);
+        if (st.rows) t.rows(st.rows);
+        t.done();
+        await paint();
+      }
+      // The pitch labels are only right for the clef they were drawn for, and
+      // nothing on the page tells the drawing code which one it is — the clef
+      // sign is what the model is being asked to read. So it is asked here
+      // instead, where a wrong answer is one click to fix rather than a silent
+      // transposition through every note on the staff.
+      const drawer = staffDraw(gridInfo, { clef: $('gridClef').value });
+      slices = drawer.tiles({ ticksPerTile: 12, overlapTicks: 2, barHints: gridInfo.barX });
+      const tSlice = traceOpen('Annotated and cut into slices',
+        `Pitch labels down both edges of every slice, so naming a note is reading the label it `
+        + `lines up with rather than counting lines in a photograph. A numbered ruler along the `
+        + `top, so a barline can be located by reading a printed number rather than estimating a `
+        + `pixel. ${slices.length} slices, overlapping by two ticks so a measure landing on a `
+        + `seam is whole in one of them.`, `${$('gridClef').value} clef`);
+      tSlice.images(slices.map(t => ({ canvas: t.canvas, label: `ticks ${t.tick0}–${t.tick1}` })));
+      tSlice.done();
+      await paint();
+    }
+
+    // --- stage 2 ---------------------------------------------------------
+    let first, second = null, sendBlob = null;
+    if (doGrid) {
+      for (let i = 0; i < slices.length; i++) {
+        stage = `reading slice ${i+1} of ${slices.length}`;
+        const blob = await new Promise(r => slices[i].canvas.toBlob(r, 'image/jpeg', 0.92));
+        try { sliceReads.push(await readOnce(blob, 'image/jpeg', TILE_PROMPT,
+                `Reading slice ${i+1} of ${slices.length} — ticks ${slices[i].tick0}–${slices[i].tick1}`)); }
+        catch (e) { sliceReads.push({ __error: String(e.message), measures: [] }); }
+        await paint();
+      }
+      first = mergeSlices(sliceReads.filter(r => !r.__error));
+      const m = first.__slices;
+      const tMerge = traceOpen('Stitching the slices back together',
+        `The slices overlap on purpose, so the same measure genuinely arrives twice and one copy `
+        + `has to go. Tick ranges decide it — a comparison of positions, not of note lists, which `
+        + `matters because the two reads of an overlapped measure are the ones most likely to `
+        + `disagree about its contents.`);
+      tMerge.rows([['kept', String(m.kept)], ['duplicates dropped', String(m.duplicates)],
+                   ['discarded, no tick range', String(m.undated)],
+                   ['clef', String(first.clef)], ['metre', String(first.time_signature)]]);
+      tMerge.done(`${m.kept} measures`);
+      await paint();
+      // Two reads of the same slices would double an already multiplied cost,
+      // and the slices already overlap, so the same measure is read twice by
+      // construction wherever a seam falls.
+      second = null;
+    } else {
+      sendBlob = sendCanvas
+        ? await new Promise(r => sendCanvas.toBlob(r, 'image/jpeg', 0.92))
+        : prepared.blob;
+      stage = twoReads ? 'reading it twice' : 'reading the page';
+      first = await readOnce(sendBlob, sendCanvas ? 'image/jpeg' : prepared.mime);
+      if (twoReads) {
+        stage = 'second read';
+        second = await readOnce(sendBlob, sendCanvas ? 'image/jpeg' : prepared.mime);
+      }
+    }
+
+
+    // --- stages 3 + 4 ----------------------------------------------------
+    let { rows, ca } = agree(first, second);
+    const tCheck = traceOpen('Checking it against the rules',
+      'Nothing here looks at the page again. These are the things a transcription can be caught '
+      + 'contradicting on its own: whether each measure adds up to the metre, whether the numbering '
+      + 'runs straight, whether a run of measures repeats verbatim, whether a pickup is matched by '
+      + 'a short final bar, whether the repeat marks balance. It is the only check in the pipeline '
+      + 'that costs nothing and cannot be talked round.');
+    tCheck.rows(rows.map(r => [`m${r.number}`, r.status]));
+    for (const f of (ca.findings ?? []).slice(0, 6)) {
+      tCheck.say(typeof f === 'string' ? f : (f.detail ?? f.message ?? JSON.stringify(f)));
+    }
+    tCheck.done(`${rows.filter(r=>r.status==='green').length} green · `
+      + `${rows.filter(r=>r.status==='amber').length} amber · `
+      + `${rows.filter(r=>r.status==='red').length} red`);
+    await paint();
+    let repaired = null;
+
+    // --- stage 5 ---------------------------------------------------------
+    const bad = rows.filter(r => r.status !== 'green');
+    // Repair re-sends the image with the failing measures named. Under stage 1b
+    // there is no single image holding them — a measure lives in one slice, and
+    // which one is only known after the merge. Rather than send the wrong
+    // picture, the stage sits out. Re-reading just the offending slice is the
+    // obvious next move and is not built yet.
+    const repairSkipped = doRepair && doGrid && bad.length > 0;
+    if (doRepair && !doGrid && bad.length) {
+      stage = `repairing ${bad.length} measure(s)`;
+      const complaints = bad.map(r => `measure ${r.number} (position ${r.index+1}): ${r.why}`
+        + (r.a?.is_problem ? `; ${r.a.describe ? '' : ''}${r.a.actual_beats} of ${r.a.expected_beats} beats` : ''));
+      const note = 'A previous read of this image produced the transcription below. '
+        + 'These measures are wrong or uncertain:\n' + complaints.map(c=>'  - '+c).join('\n')
+        + '\n\nReturn the SAME transcription with only those measures corrected. Do not '
+        + 're-read the measures that are not listed, and do not renumber anything. If a listed '
+        + 'measure is a tuplet, leave it and say so in notes_to_human.\n\nPrevious transcription:\n'
+        + JSON.stringify(first);
+      try {
+        repaired = await readOnce(sendBlob, sendCanvas ? 'image/jpeg' : prepared.mime, note);
+        ({ rows, ca } = agree(repaired, second));
+      } catch (e) { repaired = { __error: String(e.message) }; }
+    }
+
+    const score = repaired && !repaired.__error ? repaired : first;
+    const findings = ca.findings;
+    const counts = { green:0, amber:0, red:0 };
+    rows.forEach(r => counts[r.status]++);
+    const ms = Math.round(performance.now() - started);
+
+    // --- scored against the page, if the page was typed in ---------------
+    let truthReport = '';
+    const rawTruth = $('truth').value.trim();
+    if (rawTruth) {
+      const truth = parseRhythm(rawTruth);
+      if (truth.errors.length) {
+        truthReport = `<div class="stage"><h3>Scored against the page</h3>
+          <div class="said err">Could not read the rhythm you typed:
+          ${esc(truth.errors.slice(0,4).join('; '))}</div></div>`;
+      } else {
+        const sc = scoreAgainstTruth(score, truth);
+        const bars = sc.rows.map(r => {
+          const tone = r.edits === 0 && !r.missing && !r.extra ? 'c-green'
+            : r.edits <= 1 ? 'c-amber' : 'c-red';
+          const label = r.missing ? 'extra' : r.extra ? 'missed' : `${r.edits}`;
+          return `<span class="chip ${tone}" title="read ${r.got}, page has ${r.want}">${r.index+1}: ${label}</span>`;
+        }).join('');
+        truthReport = `<div class="stage"><h3>Scored against the page <em>the only number that is not an opinion</em></h3>
+          <div class="gate">
+            <div><b>Note error rate</b><span class="${sc.noteErrorRate <= 5 ? 'g-ok' : 'g-warn'}">${sc.noteErrorRate}%</span>
+              <span style="color:var(--faint)">${sc.edits} edits over ${sc.trueNotes} notes</span></div>
+            <div><b>Measures exact</b>${sc.exactMeasures} of ${sc.measuresWant}
+              <span style="color:var(--faint)">(${sc.measureAccuracy}%)</span></div>
+            <div><b>Measure count</b>${sc.measuresGot} read, ${sc.measuresWant} on the page</div>
+          </div>
+          <div class="rag" style="margin-top:12px">${bars}</div>
+          <p class="hint" style="margin-top:10px">Edits per measure — how many insertions,
+            deletions or substitutions turn the read into the page. Aligned by position, not by
+            measure number, since mis-numbering is one of the things being measured.</p></div>`;
+      }
+    }
+
+    const chip = (r) => `<span class="chip c-${r.status}" title="${esc(r.why)}">${r.number}</span>`;
+    const line = (label, body) => body ? `<div class="said" style="margin-top:12px"><b>${label}</b> ${body}</div>` : '';
+
+    $('out').innerHTML = `
+      <div class="verdict">
+        <span class="headline">${counts.red ? `${counts.red} measure${counts.red>1?'s':''} to look at`
+          : counts.amber ? `${counts.amber} uncertain` : 'Every measure green'}</span>
+        <span class="meterline">${counts.green} green · ${counts.amber} amber · ${counts.red} red</span>
+      </div>
+
+      <div class="stage"><h3>Stage 0 — capture gate <em>free</em></h3>
+        ${!gate ? `<p class="hint">Stood down — ${esc(undecodable)}. Sharpness, glare and skew
+          are all measured on the pixels, and there are none here. The read below went ahead:
+          Gemini opens the format even though the browser cannot.</p>` : `<div class="gate">
+          <div><b>Sharpness</b><span class="${gate.sharpnessOk?'g-ok':'g-warn'}">${gate.sharpness}</span>
+            ${gate.sharpnessOk?'':' — soft, consider retaking'}</div>
+          <div><b>Glare</b><span class="${gate.glareOk?'g-ok':'g-warn'}">${gate.glare}%</span>
+            ${gate.glareOk?'':' — blown highlights'}</div>
+          <div><b>Skew</b>${skew.angle}° <span style="color:var(--faint)">(×${skew.gain} sharper flat)</span></div>
+        </div>`}</div>
+
+      ${gridInfo ? `<div class="stage"><h3>Stage 1b — staff grid
+          <em>${slices.length} slice${slices.length>1?'s':''} · ${esc($('gridClef').value)} clef</em></h3>
+        <div class="gate">
+          <div><b>Staff spacing</b>${gridInfo.spacing}px
+            <span style="color:var(--faint)">line ${gridInfo.lineH}, gap ${gridInfo.spaceH}</span></div>
+          <div><b>Skew</b>${gridInfo.skew}°</div>
+          <div><b>Curve left to right</b>${gridInfo.drift}px
+            <span style="color:var(--faint)">what a rotation cannot remove</span></div>
+          <div><b>Fit</b>±${gridInfo.residMedian}px
+            <span style="color:var(--faint)">${gridInfo.kept} of ${gridInfo.of} columns</span></div>
+          <div><b>Read at</b>${gridInfo.W}×${gridInfo.H}
+            <span style="color:var(--faint)">full resolution, not the 2000px send copy</span></div>
+        </div>
+        <div class="slices">${slices.map((t, i) => `<figure>
+            <img src="${t.canvas.toDataURL('image/jpeg', 0.85)}" alt="slice ${i+1}">
+            <figcaption>ticks ${t.tick0}–${t.tick1}${sliceReads[i]?.__error
+              ? ` · <span class="c-red">${esc(sliceReads[i].__error)}</span>`
+              : ` · ${(sliceReads[i]?.measures ?? []).length} measure(s)`}</figcaption>
+          </figure>`).join('')}</div>
+        <p class="hint">Every pitch is printed on the image, so reading a note is reading a
+          label rather than counting lines in a photograph. The ruler numbers let a measure be
+          located without anyone estimating a pixel coordinate.
+          Merged: ${first.__slices.kept} measures kept, ${first.__slices.duplicates} duplicate(s)
+          dropped where slices overlap${first.__slices.undated
+            ? `, ${first.__slices.undated} discarded for having no tick range` : ''}.
+          ${gridInfo.residMedian > gridInfo.spacing * 0.15
+            ? '<b>The grid fit is loose — check a slice before trusting the pitches.</b>' : ''}</p></div>` : ''}
+
+      ${repairSkipped ? `<div class="stage"><h3>Stage 5 — repair <em>sat out</em></h3>
+        <p class="hint">Repair re-sends the picture with the failing measures named, and under
+          stage 1b there is no single picture holding them. Re-reading only the slice a bad
+          measure came from is the right fix and is not built yet.</p></div>` : ''}
+
+      <div class="stage"><h3>Stage 1 — preprocessing <em>free · no segmentation</em></h3>
+        <p class="hint">${esc(preNote)}. Staff and measure segmentation is not here: a global
+          rotation plus a horizontal projection found one staff in five on a curled hand-held
+          page, and a segmenter that works on flat scans and mislabels everything else is worse
+          than none.</p></div>
+
+      <div class="stage"><h3>Stage 2 &amp; 4 — ${second?'two reads, diffed':'one read'}
+        <em>${esc(model.name)}${model.vendor==='google' ? (think?' · thinking on':' · thinking off') : ''}
+        · $${spent.toFixed(4)} · ${tokens} tokens · ${(ms/1000).toFixed(1)}s</em></h3>
+        <div class="rag">${rows.map(chip).join('')}</div>
+        <p class="hint" style="margin-top:10px">${second
+          ? 'Green means both reads agree and every constraint passes. Amber means they agree but something fails, or they differ and both are internally valid. Red means they differ and at least one fails.'
+          : 'One read, so nothing can be amber for the right reason — agreement is the signal this stage exists to produce. Turn on two reads.'}</p></div>
+
+      <div class="stage"><h3>Stage 3 — constraints <em>free</em></h3>
+        ${line('Beat sums:', ca.beats.length ? ca.beats.map(f=>`measure ${f.measure_number} has ${f.actual_beats} of ${f.expected_beats}`).join('; ') : '')}
+        ${line('Repetition:', ca.repeats.length ? ca.repeats.map(r=>`${r.length} measure(s) at ${r.first_at+1} reappear at ${r.again_at+1}`).join('; ') : '')}
+        ${line('Numbering:', ca.gaps.length ? ca.gaps.map(g=>`${g.missing} missing between ${g.after} and ${g.next}`).join('; ') : '')}
+        ${line('Pickup:', ca.pickup ? esc(ca.pickup) : '')}
+        ${line('Repeats:', ca.repeatBalance.length ? esc(ca.repeatBalance.join('; ')) : '')}
+        ${!ca.beats.length && !ca.repeats.length && !ca.gaps.length && !ca.pickup && !ca.repeatBalance.length
+          ? '<p class="hint">Every constraint passes.</p>' : ''}</div>
+
+      ${repaired ? `<div class="stage"><h3>Stage 5 — repair</h3>
+        <p class="hint">${repaired.__error ? 'The repair pass failed: ' + esc(repaired.__error)
+          : `Sent ${bad.length} measure(s) back with the broken constraint named. The results above are after the repair.`}</p></div>` : ''}
+
+      ${truthReport}
+      ${score.notes_to_human ? `<div class="said" style="margin-top:22px"><b>What it flagged:</b> ${esc(score.notes_to_human)}</div>` : ''}
+
+      <div class="stage"><h3>What it read <em>${esc(score.clef ?? 'treble')} clef</em></h3>
+        ${engraveScore(score, findings)}</div>
+
+      <details style="margin-top:26px"><summary>The transcription</summary>
+        <pre>${esc(JSON.stringify(score, null, 2))}</pre></details>
+      ${second ? `<details style="margin-top:10px"><summary>The second read</summary>
+        <pre>${esc(JSON.stringify(second, null, 2))}</pre></details>` : ''}`;
+  } catch (e) {
+    const hint = /Failed to fetch/i.test(e.message)
+      ? ' — the request never left the browser. Usually a wrong key, or a network block.' : '';
+    $('out').innerHTML = `<div class="said err"><b>That didn’t work.</b><br>${esc(e.message)}${hint}</div>`;
+    // Leave the trace standing. Where a run stopped is most of what you want to
+    // know about why, and clearing it would throw that away.
+    const open = $('trace').querySelector('.tr.live');
+    if (open) { open.classList.remove('live'); open.classList.add('bad'); }
+  } finally {
+    clearInterval(tick);
+    $('status').textContent = '';
+    refresh();
+  }
+});
+
+$('truth').addEventListener('input', () => {
+  const raw = $('truth').value.trim();
+  if (!raw) { $('truthnote').textContent = ''; return; }
+  const { measures, errors } = parseRhythm(raw);
+  const notes = measures.reduce((t, m) => t + m.length, 0);
+  const sums = measures.map(m => m.reduce((t, n) => t + DURATION_BEATS[n.duration], 0));
+  const uneven = [...new Set(sums)].length > 1;
+  $('truthnote').innerHTML = errors.length
+    ? `<span style="color:var(--bad)">${esc(errors.slice(0,3).join('; '))}</span>`
+    : `${measures.length} measure(s), ${notes} notes — beats per measure: ${sums.join(', ')}`
+      + (uneven ? ' <span style="color:var(--bad)">— these differ, which is worth a second look at your own typing before you trust the score</span>' : '');
+});
+
+syncVendor();
+</script>
