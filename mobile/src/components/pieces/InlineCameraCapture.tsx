@@ -158,16 +158,24 @@ export function InlineCameraCapture({
 
 const styles = StyleSheet.create({
   wrap: {
-    // Wider than a full page's aspect ratio — this is a preview inside a
-    // sheet, not the viewfinder someone frames a whole page against.
-    aspectRatio: PAGE_ASPECT * 1.3,
-    maxHeight: 320,
+    // Fills the sheet's `expand`ed body and centers the preview inside it —
+    // large and in the middle, the way the reference frames it, rather than
+    // a small preview sized to whatever's left after a menu of rows.
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   preview: {
-    flex: 1,
+    // Most of the sheet's width, not all of it — a preview flush with the
+    // rounded sheet's own edges reads as the sheet, not a card inside it.
+    width: '92%',
+    aspectRatio: PAGE_ASPECT,
     borderRadius: radii.lg,
     overflow: 'hidden',
-    backgroundColor: colors.darkBg,
+    // No fill at all. The camera feed covers this the moment permission is
+    // granted, so any background color here was only ever visible as a
+    // flash before that — a colored box behind something that's supposed
+    // to disappear immediately, rather than nothing at all.
   },
   camera: {
     flex: 1,

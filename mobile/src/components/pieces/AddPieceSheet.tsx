@@ -104,6 +104,8 @@ export function AddPieceSheet({
       visible={visible}
       onClose={onClose}
       title={mode === 'menu' ? 'Add piece' : undefined}
+      expand={mode === 'camera'}
+      hideCloseButton={mode === 'camera'}
     >
       {mode === 'camera' ? (
         <InlineCameraCapture

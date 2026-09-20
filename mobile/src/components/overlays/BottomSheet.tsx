@@ -45,6 +45,16 @@ export interface BottomSheetProps {
    * header rather than needing a height of its own.
    */
   expand?: boolean;
+  /**
+   * Skip the header's own close button.
+   *
+   * For content that draws its own way out — the inline camera has an X of
+   * its own, in the reference this was built to match, and a second one in
+   * the corner is a second exit for the same gesture: one dismisses the
+   * camera back to the menu, the other would dismiss the whole sheet, and
+   * nothing on screen says which is which.
+   */
+  hideCloseButton?: boolean;
   children: ReactNode;
 }
 
@@ -63,6 +73,7 @@ export function BottomSheet({
   onClose,
   title,
   expand = false,
+  hideCloseButton = false,
   children,
 }: BottomSheetProps) {
   const insets = useSafeAreaInsets();
@@ -267,14 +278,18 @@ export function BottomSheet({
           <View {...pan.panHandlers}>
             <View style={styles.handle} />
 
-            <View style={styles.header}>
-              {title ? (
-                <Text variant="pieceTitle" style={styles.title}>
-                  {title}
-                </Text>
-              ) : null}
-              <IconButton icon={X} label="Close" onPress={onClose} />
-            </View>
+            {title || !hideCloseButton ? (
+              <View style={styles.header}>
+                {title ? (
+                  <Text variant="pieceTitle" style={styles.title}>
+                    {title}
+                  </Text>
+                ) : null}
+                {hideCloseButton ? null : (
+                  <IconButton icon={X} label="Close" onPress={onClose} />
+                )}
+              </View>
+            ) : null}
           </View>
 
           {/*
