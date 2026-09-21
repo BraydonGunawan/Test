@@ -9,7 +9,7 @@ import {
   radii,
   spacing,
 } from '../../design';
-import { SwitchCamera, X } from '../icons';
+import { Images, SwitchCamera, X, Zap, ZapOff } from '../icons';
 import { Text } from '../primitives/Text';
 import { impact, ImpactFeedbackStyle } from '../../lib/haptics';
 import { cropToViewfinder, PAGE_ASPECT } from '../../lib/scan/framing';
@@ -22,6 +22,8 @@ export interface InlineCameraCaptureProps {
   onCapture: (uri: string) => void;
   /** Called when the musician backs out without taking a photograph. */
   onCancel: () => void;
+  /** Called to use a photo already on the phone instead of the live camera. */
+  onChooseImages: () => void;
 }
 
 /**
@@ -42,13 +44,19 @@ export interface InlineCameraCaptureProps {
 export function InlineCameraCapture({
   onCapture,
   onCancel,
+  onChooseImages,
 }: InlineCameraCaptureProps) {
   const [permission, requestPermission] = useCameraPermissions();
   const [facing, setFacing] = useState<CameraType>('back');
+  const [flashOn, setFlashOn] = useState(false);
   const [busy, setBusy] = useState(false);
   const camera = useRef<CameraView>(null);
 
   const granted = permission?.granted === true;
+  // Torch is a back-camera feature; asking the front sensor for one either
+  // does nothing or errors, depending on device. Switching to front turns
+  // this off rather than leaving a control on screen that stops working.
+  const showFlash = granted && facing === 'back';
 
   async function handleCapture() {
     if (!granted || busy) {
@@ -80,6 +88,7 @@ export function InlineCameraCapture({
             ref={camera}
             style={styles.camera}
             facing={facing}
+            enableTorch={showFlash && flashOn}
             mode="picture"
           />
         ) : (
@@ -107,7 +116,45 @@ export function InlineCameraCapture({
           </View>
         )}
 
+        {showFlash ? (
+          <Pressable
+            onPress={() => setFlashOn((on) => !on)}
+            accessibilityRole="button"
+            accessibilityLabel={flashOn ? 'Turn flash off' : 'Turn flash on'}
+            accessibilityState={{ selected: flashOn }}
+            aria-pressed={flashOn}
+            style={styles.flashButton}
+          >
+            {flashOn ? (
+              <Zap
+                size={ICON_SIZE.md}
+                strokeWidth={ICON_STROKE_WIDTH}
+                color={colors.onDark}
+              />
+            ) : (
+              <ZapOff
+                size={ICON_SIZE.md}
+                strokeWidth={ICON_STROKE_WIDTH}
+                color={colors.onDark}
+              />
+            )}
+          </Pressable>
+        ) : null}
+
         <View style={styles.controls}>
+          <Pressable
+            onPress={onChooseImages}
+            accessibilityRole="button"
+            accessibilityLabel="Choose photos instead"
+            style={styles.sideControl}
+          >
+            <Images
+              size={ICON_SIZE.md}
+              strokeWidth={ICON_STROKE_WIDTH}
+              color={colors.onDark}
+            />
+          </Pressable>
+
           <Pressable
             onPress={onCancel}
             accessibilityRole="button"
@@ -192,6 +239,17 @@ const styles = StyleSheet.create({
   },
   permissionAction: {
     textDecorationLine: 'underline',
+  },
+  flashButton: {
+    position: 'absolute',
+    top: spacing.md,
+    right: spacing.md,
+    width: CONTROL_BUTTON_SIZE,
+    height: CONTROL_BUTTON_SIZE,
+    borderRadius: CONTROL_BUTTON_SIZE / 2,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: colors.onDarkFill,
   },
   controls: {
     position: 'absolute',

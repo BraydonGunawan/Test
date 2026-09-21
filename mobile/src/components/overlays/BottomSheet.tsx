@@ -55,6 +55,16 @@ export interface BottomSheetProps {
    * nothing on screen says which is which.
    */
   hideCloseButton?: boolean;
+  /**
+   * Let the drag gesture reach the body, not just the handle strip.
+   *
+   * `expand` sheets normally confine dragging to the handle so a scrollable
+   * body underneath doesn't fight it for the same touch. The camera has
+   * nothing to scroll and, under `expand`, is most of the screen — leaving
+   * only the handle draggable would leave a sliver at the very top as the
+   * one place a gesture the whole sheet promises actually works.
+   */
+  dragWholeBody?: boolean;
   children: ReactNode;
 }
 
@@ -74,6 +84,7 @@ export function BottomSheet({
   title,
   expand = false,
   hideCloseButton = false,
+  dragWholeBody = false,
   children,
 }: BottomSheetProps) {
   const insets = useSafeAreaInsets();
@@ -299,7 +310,12 @@ export function BottomSheet({
             Short sheets have nothing to scroll, so all of them drags.
           */}
           {expand ? (
-            <View style={styles.body}>{children}</View>
+            <View
+              style={styles.body}
+              {...(dragWholeBody ? pan.panHandlers : null)}
+            >
+              {children}
+            </View>
           ) : (
             <View {...pan.panHandlers}>{children}</View>
           )}
