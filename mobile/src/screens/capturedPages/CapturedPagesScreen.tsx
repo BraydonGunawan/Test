@@ -83,9 +83,6 @@ export function CapturedPagesScreen() {
   // start a new one.
   const atPageLimit = pages.length >= MAX_SCAN_PAGES;
 
-  const scannerBelow =
-    navigation.getState()?.routes.some((route) => route.name === 'Scanner') ?? false;
-
   /**
    * **"Add page" used to mean the viewfinder, and only the viewfinder.**
    *
@@ -134,13 +131,15 @@ export function CapturedPagesScreen() {
     // sends `pages[0]`, the app then transcribed page 2 while the page just
     // re-shot was never sent at all.
     //
-    // `navigate` rather than `goBack`: on the scanner route the viewfinder is
-    // below this screen and navigating pops back to it, unmounted-effect and
-    // all. Pages that arrived through Import have no scanner below them, and
-    // `goBack` there dropped the musician onto the Today tab with the scan
-    // unreachable.
+    // **Opens the same sheet "Add page" does, straight to the camera.** This
+    // used to navigate to the full-screen scanner, which was its own route
+    // with its own reasoning here about `navigate` versus `goBack`; there is
+    // no route to leave anymore, so none of that applies. `capture` already
+    // knows a retake is armed and replaces in place regardless of which
+    // screen called it — this just has to arm one and open a camera.
     captureSession.beginRetake(id);
-    navigation.navigate('Scanner');
+    setSheetMode('camera');
+    setAddSheet(true);
   }
 
   /**
@@ -161,8 +160,29 @@ export function CapturedPagesScreen() {
         {sheetMode === 'camera' ? (
           <InlineCameraCapture
             onCapture={handleAddCapture}
-            onCancel={() => setSheetMode('menu')}
-            onChooseImages={addFromLibrary}
+            onCancel={() => {
+              // A retake has nowhere to fall back to — there is no menu
+              // version of "redo this one page", so canceling means
+              // abandoning the retake outright rather than returning to a
+              // choice of actions. An ordinary "add page" still has that
+              // choice, so it goes back to it instead.
+              if (captureSession.retaking() !== null) {
+                captureSession.cancelRetake();
+                setAddSheet(false);
+                return;
+              }
+              setSheetMode('menu');
+            }}
+            // Choosing a library photo mid-retake would leave the retake
+            // still armed for whatever tapped the shutter next — `capture`
+            // deliberately leaves it that way, see its own docstring — which
+            // is a confusing thing to hand a musician expecting the picker to
+            // finish the retake. The original scanner never offered this
+            // combination either, so this keeps that boundary rather than
+            // inventing new behavior for it.
+            onChooseImages={
+              captureSession.retaking() === null ? addFromLibrary : undefined
+            }
           />
         ) : (
           <>
@@ -197,7 +217,7 @@ export function CapturedPagesScreen() {
         <PageHeader
           title="Review pages"
           onBack={goBack}
-          backLabel={scannerBelow ? 'Back to the scanner' : 'Back'}
+          backLabel="Back"
         />
         {/*
           **Two empty states, because empty means two things.** A scan whose
@@ -242,8 +262,7 @@ export function CapturedPagesScreen() {
         eyebrow={pageCountLabel(pages.length)}
         title="Review pages"
         onBack={goBack}
-        // It said "Back to the scanner" on a route with no scanner on it.
-        backLabel={scannerBelow ? 'Back to the scanner' : 'Back'}
+        backLabel="Back"
       />
 
       <Text variant="metadataSmall" color="textTertiary" style={styles.hint}>

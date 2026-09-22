@@ -52,24 +52,34 @@ export interface InlineCameraCaptureProps {
   onCapture: (uri: string) => void;
   /** Called when the musician backs out without taking a photograph. */
   onCancel: () => void;
-  /** Called to use a photo already on the phone instead of the live camera. */
-  onChooseImages: () => void;
+  /**
+   * Called to use a photo already on the phone instead of the live camera.
+   *
+   * Optional: a screen that already offers its own "choose a photo" action
+   * elsewhere — `PieceDetailScreen`, `ImportPages` itself — doesn't need a
+   * second one inside the camera too. Omitting it leaves a matching blank
+   * space rather than nothing, so the flash toggle on the other side doesn't
+   * jump around depending on which screen opened this.
+   */
+  onChooseImages?: () => void;
 }
 
 /**
  * A camera preview sized to sit inside the add-piece sheet, rather than its
  * own full screen.
  *
- * **Deliberately one page, not a scan.** `ScannerScreen` stays the route for
- * everything a multi-page scan needs — flash, per-page legibility checking,
- * retakes, the system-camera fallback for a browser stream that cannot
- * resolve staff lines — none of which fits in a sheet the height of a few
- * inches. This captures the first page only; `CapturedPagesScreen` already
- * offers "add another page", which opens that full scanner for the rest.
+ * **Deliberately one page, not a scan.** A dedicated full-screen scanner used
+ * to be where every camera-related button in this app led — flash, per-page
+ * legibility checking, retakes, a system-camera fallback for a browser stream
+ * that cannot resolve staff lines. None of that fits in a sheet the height of
+ * a few inches, so this captures one page and hands off: `CapturedPagesScreen`
+ * already offers "add another page", which opens this same component again
+ * rather than a separate screen, and a retake reopens it too — `capture`
+ * knows which page it's replacing regardless of which screen asked.
  *
- * The crop is the one piece of `ScannerScreen`'s pipeline reused here rather
+ * The crop is the one piece of the old scanner's pipeline reused here rather
  * than rebuilt: `cropToViewfinder` trims the sensor's frame down to what the
- * preview actually showed, the same arithmetic either camera uses.
+ * preview actually showed, the same arithmetic either camera used.
  */
 export function InlineCameraCapture({
   onCapture,
@@ -123,11 +133,15 @@ export function InlineCameraCapture({
   return (
     <View style={styles.wrap}>
       <View style={styles.toolbar}>
-        <IconButton
-          icon={Images}
-          label="Choose photos instead"
-          onPress={onChooseImages}
-        />
+        {onChooseImages ? (
+          <IconButton
+            icon={Images}
+            label="Choose photos instead"
+            onPress={onChooseImages}
+          />
+        ) : (
+          <View style={styles.sideControl} />
+        )}
 
         {showFlash ? (
           <IconButton
