@@ -1,4 +1,5 @@
 import { BlurView } from 'expo-blur';
+import { GlassView, isLiquidGlassAvailable } from 'expo-glass-effect';
 import { useId, type ReactNode } from 'react';
 import { Platform, StyleSheet, View, type StyleProp, type ViewStyle } from 'react-native';
 import Svg, { Defs, LinearGradient, Rect, Stop } from 'react-native-svg';
@@ -7,6 +8,16 @@ import { colors, darkColors } from '../../design';
 import { cssLens } from '../../lib/glass/lensFilter';
 import { glassMaterial } from '../../lib/glass/material';
 import { useReducedTransparency } from '../../lib/glass/reducedTransparency';
+
+/**
+ * True refraction, on the one platform that has ever shipped it as a system
+ * material — `UIVisualEffectView`'s Liquid Glass, iOS 26 and above.
+ *
+ * Read once: the OS version this is running on does not change mid-session,
+ * and `isLiquidGlassAvailable()` already accounts for the compiled SDK and
+ * `Info.plist` opt-in, not just the device.
+ */
+const NATIVE_GLASS = Platform.OS === 'ios' && isLiquidGlassAvailable();
 
 /**
  * How hard the blur behind a glass surface is.
@@ -83,9 +94,11 @@ export interface GlassSurfaceProps {
  * 1. **Diffusion + refraction.** On the web these are a single `backdrop-filter`
  *    value, because sibling backdrop filters do not stack — a second one layered
  *    on top samples the original backdrop and paints a sharp copy over the
- *    blurred one. On native it is `BlurView`, which is `UIVisualEffectView`:
- *    diffusion without refraction until `expo-glass-effect` (iOS 26+) is
- *    adopted.
+ *    blurred one. On iOS 26 and above it is `expo-glass-effect`'s `GlassView` —
+ *    real `UIVisualEffectView` refraction, not an approximation of it. Below
+ *    that OS version, and on Android, it falls back to `BlurView`: diffusion
+ *    without refraction, which is the same honest degradation every other
+ *    layer in this material already makes.
  * 2. **Tint**, above the blur rather than as its background, because the
  *    label's legibility depends on this layer alone and it must not be
  *    something a platform's blur implementation can decide to skip.
@@ -133,47 +146,61 @@ export function GlassSurface({
 
   return (
     <View style={[styles.container, { borderRadius: radius }, style]}>
-      {material.diffusion &&
-        (Platform.OS === 'web' ? (
+      {material.diffusion && NATIVE_GLASS ? (
+        // The real thing: native refraction and the system's own specular
+        // light-play, which is what `expo-glass-effect` exists for. Our own
+        // specular gradient below is skipped on this branch — layering a
+        // second, fixed light source over one the system is already
+        // animating reads as two disagreeing glasses rather than one.
+        <GlassView
+          glassEffectStyle="regular"
+          tintColor={material.fill}
+          colorScheme={tone === 'onDark' ? 'dark' : 'auto'}
+          style={[FILL, { borderRadius: radius }]}
+        />
+      ) : (
+        <>
+          {material.diffusion &&
+            (Platform.OS === 'web' ? (
+              <View
+                style={[
+                  FILL,
+                  { borderRadius: radius },
+                  webBackdrop(material.refraction),
+                ]}
+                pointerEvents="none"
+              />
+            ) : (
+              <BlurView
+                intensity={BLUR_INTENSITY}
+                tint="light"
+                style={StyleSheet.absoluteFill}
+                pointerEvents="none"
+              />
+            ))}
+
           <View
             style={[
               FILL,
-              { borderRadius: radius },
-              webBackdrop(material.refraction),
+              {
+                borderRadius: radius,
+                backgroundColor: material.fill,
+              },
             ]}
             pointerEvents="none"
           />
-        ) : (
-          <BlurView
-            intensity={BLUR_INTENSITY}
-            tint="light"
-            style={StyleSheet.absoluteFill}
-            pointerEvents="none"
-          />
-        ))}
+        </>
+      )}
 
-      <View
-        style={[
-          FILL,
-          {
-            borderRadius: radius,
-            backgroundColor: material.fill,
-          },
-        ]}
-        pointerEvents="none"
-      />
-
-      {/*
-        **`width` and `height`, because an `<Svg>` without them is 300x150.**
-        That is the SVG default, and `position: absolute` with four zero offsets
-        says where it starts, not how big it is. Every glass control in this app
-        is smaller than 300x150 and so was covered by accident — except the tab
-        bar capsule, which is wider than 300 on any phone, and whose specular
-        catch has therefore been clipped at 300px since the material shipped.
-        Found while giving the Today hero a gradient of its own and watching it
-        stop a third of the way down the screen.
-      */}
-      {material.specular && (
+      {material.specular && !NATIVE_GLASS && (
+        // **`width` and `height`, because an `<Svg>` without them is 300x150.**
+        // That is the SVG default, and `position: absolute` with four zero
+        // offsets says where it starts, not how big it is. Every glass control
+        // in this app is smaller than 300x150 and so was covered by accident —
+        // except the tab bar capsule, which is wider than 300 on any phone,
+        // and whose specular catch has therefore been clipped at 300px since
+        // the material shipped. Found while giving the Today hero a gradient
+        // of its own and watching it stop a third of the way down the screen.
         <Svg style={FILL} width="100%" height="100%" pointerEvents="none">
           <Defs>
             {/* Diagonal, so the catch falls across the surface rather than

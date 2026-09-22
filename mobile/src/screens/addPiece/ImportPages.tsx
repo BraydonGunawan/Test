@@ -236,6 +236,10 @@ export function ImportPagesScreen({
         <InlineCameraCapture
           onCapture={handleCameraCapture}
           onCancel={() => setShowCamera(false)}
+          onChooseImages={() => {
+            setShowCamera(false);
+            void pick();
+          }}
         />
       </BottomSheet>
     </ScreenContainer>

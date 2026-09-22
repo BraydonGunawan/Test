@@ -119,6 +119,9 @@ export function PlaybackSettings({
       // The picker is a page of music to read, so it gets the screen. Without
       // the score there is nothing to read and the sheet stays a sheet.
       expand={Boolean(score)}
+      // The engraved page reads as printed on the app's own background, not
+      // as a card floating above it.
+      tone="page"
     >
       {score ? (
         <StartBarPicker

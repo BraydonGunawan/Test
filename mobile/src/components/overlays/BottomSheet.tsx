@@ -65,6 +65,15 @@ export interface BottomSheetProps {
    * one place a gesture the whole sheet promises actually works.
    */
   dragWholeBody?: boolean;
+  /**
+   * The sheet's ground.
+   *
+   * `surface` is the default and every other sheet's card colour. `page` sits
+   * on the app's darker page background instead — for a sheet whose content is
+   * itself paged, engraved music, where a lighter card tone reads as a
+   * separate slab behind the staff rather than as the page it is printed on.
+   */
+  tone?: 'surface' | 'page';
   children: ReactNode;
 }
 
@@ -85,6 +94,7 @@ export function BottomSheet({
   expand = false,
   hideCloseButton = false,
   dragWholeBody = false,
+  tone = 'surface',
   children,
 }: BottomSheetProps) {
   const insets = useSafeAreaInsets();
@@ -272,6 +282,7 @@ export function BottomSheet({
           onLayout={handleLayout}
           style={[
             styles.sheet,
+            tone === 'page' && styles.sheetPage,
             expand && [styles.expanded, { marginTop: insets.top + spacing.xl }],
             { paddingBottom: insets.bottom + spacing.lg },
             {
@@ -346,6 +357,9 @@ const styles = StyleSheet.create({
     borderTopColor: colors.border,
     paddingTop: spacing.md,
     paddingHorizontal: spacing.xl,
+  },
+  sheetPage: {
+    backgroundColor: colors.bg,
   },
   expanded: {
     // Fills the container, which is the screen. The margin above it is the

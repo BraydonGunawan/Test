@@ -56,10 +56,10 @@ export interface InlineCameraCaptureProps {
    * Called to use a photo already on the phone instead of the live camera.
    *
    * Optional: a screen that already offers its own "choose a photo" action
-   * elsewhere — `PieceDetailScreen`, `ImportPages` itself — doesn't need a
-   * second one inside the camera too. Omitting it leaves a matching blank
-   * space rather than nothing, so the flash toggle on the other side doesn't
-   * jump around depending on which screen opened this.
+   * elsewhere — `PieceDetailScreen`, for instance — doesn't need a second
+   * one inside the camera too. Omitting it leaves a matching blank space
+   * rather than nothing, so the flash toggle on the other side doesn't jump
+   * around depending on which screen opened this.
    */
   onChooseImages?: () => void;
 }
