@@ -29,6 +29,7 @@
  * Exits non-zero on any failure, so it can gate a change.
  */
 import { spawnSync } from 'node:child_process';
+import { TAKE_HEARING } from './screen-copy.mjs';
 import { existsSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -122,13 +123,48 @@ with open(dst, 'wb') as f:
   return { path, real: false };
 }
 
-/** Get past the one-time setup card that stands in front of the recorder. */
+/**
+ * Get past the pre-flight checks, on the runs where they appear.
+ *
+ * They used to stand in front of the recorder on every fresh profile; they
+ * open only for a real warning now, so this is usually a no-op — and stays
+ * here because "usually" is not "never", and a device whose last take came
+ * back silent gets them.
+ */
 async function clearFirstTakeGate(page) {
   const gate = page.locator('text=Set tempo & record').first();
   if (await gate.count()) {
     await gate.click();
     await page.waitForTimeout(1200);
   }
+}
+
+/**
+ * Check the setup rows are on screen, above the record button.
+ *
+ * **They were behind a drag until 2026-09-23**, in a sheet that started
+ * lowered, and this drove the drag with CDP touch events. The redesign
+ * (`redesign/RecordReady.dc.html`) puts them in a fixed panel between the
+ * score and the record button, so there is nothing to open. What is still
+ * worth asserting is the thing the drag used to hide: that the row is inside
+ * the viewport and not under the button, because a row the check can click
+ * and a thumb cannot reach would be the same accident as before — this check
+ * once passed on a page scroll no phone had.
+ */
+async function controlsOnScreen(page) {
+  const row = await page
+    .locator('[aria-label^="Metronome "]')
+    .first()
+    .boundingBox()
+    .catch(() => null);
+  const button = await page
+    .locator('[aria-label="Start recording"]')
+    .first()
+    .boundingBox()
+    .catch(() => null);
+  const viewport = page.viewportSize();
+  if (!row || !button || !viewport) return false;
+  return row.y >= 0 && row.y + row.height <= button.y && button.y + button.height <= viewport.height;
 }
 
 async function checkMicrophone(browser) {
@@ -164,14 +200,25 @@ async function checkMicrophone(browser) {
   }
 
   // **The one assertion that proves hardware, rather than a button.** The
-  // screen says "audio received" only once the level meter has seen a sample
-  // above the floor, so this is the app's own reading of its own microphone.
+  // screen says this only once the level meter has seen a sample above the
+  // floor, so it is the app's own reading of its own microphone.
+  //
+  // **Through `screen-copy.mjs`, because this sentence was pinned twice.**
+  // It read `/audio received/i` here and in `walk-app.mjs`, so improving the
+  // copy — `Microphone: audio received` was a developer reading a stream,
+  // shown to a musician mid-take — failed both tools at once, one of them
+  // reporting a worklet that had not delivered. That is the third time in two
+  // days a check here has named an app defect that was a deliberate copy
+  // change, and the second in this file.
   await page.waitForTimeout(2500);
   const screen = await page.evaluate(() => document.body.innerText || '');
-  if (/audio received/i.test(screen)) {
+  if (screen.includes(TAKE_HEARING)) {
     pass('audio actually arrives from the device');
   } else {
-    const heard = screen.match(/Microphone:.*/)?.[0] ?? '(no microphone line on screen)';
+    // The take bar's own line, whatever it now says, rather than a pattern
+    // that only matches the sentence this check was written against.
+    const heard = screen.split('\n').find((l) => /hearing|no sound|microphone/i.test(l))
+      ?? '(no take line on screen)';
     fail('audio actually arrives from the device', heard);
   }
 
@@ -263,12 +310,38 @@ async function checkCamera(browser) {
     fail('a live viewfinder is running', JSON.stringify(video));
   }
 
+  /*
+    **Counted in the strip, not in a sentence.** This read `body.innerText` for
+    the words "1 page" until 2026-09-16, and then failed for a day on a shutter
+    that works: the counter it was reading was replaced by the filmstrip, and
+    what the screen says after a shot is now the verdict on that shot — "The
+    notes are clear". The check was pinned to copy, the copy was deliberately
+    changed, and the report said the camera was broken.
+
+    So it asserts the outcome instead. `Page 1 of 1` is the filmstrip's own
+    accessible name — what a screen reader says about the page that was just
+    taken — which is the thing "captured and counted" was always trying to
+    mean, and it does not move when the words beside it do. The panel is
+    checked separately, because "the shutter worked" and "the app said
+    something about the shot" are two claims and one of them failing should not
+    be reported as the other.
+  */
   try {
     await page.click('[aria-label="Capture page"]', { timeout: 8000 });
     await page.waitForTimeout(2500);
-    const screen = await page.evaluate(() => document.body.innerText || '');
-    if (/1 page/.test(screen)) pass('a page is captured and counted');
-    else fail('a page is captured and counted', screen.slice(0, 120).replace(/\n/g, ' / '));
+    const counted = await page.locator('[aria-label^="Page 1 of 1"]').count();
+    if (counted > 0) pass('a page is captured and counted');
+    else {
+      const screen = await page.evaluate(() => document.body.innerText || '');
+      fail('a page is captured and counted', screen.slice(0, 120).replace(/\n/g, ' / '));
+    }
+
+    const verdict = await page.evaluate(() => document.body.innerText || '');
+    if (/keep it/i.test(verdict) && /take it again/i.test(verdict)) {
+      pass('the shot is judged before it is kept');
+    } else {
+      fail('the shot is judged before it is kept', verdict.slice(0, 120).replace(/\n/g, ' / '));
+    }
   } catch {
     fail('a page is captured and counted', 'no "Capture page" control responded');
   }
@@ -371,7 +444,7 @@ async function checkCameraRefused(browser) {
   await page.goto(`${BASE}/scan`, { waitUntil: 'networkidle' });
   await page.waitForTimeout(3000);
   const screen = await page.evaluate(() => document.body.innerText || '');
-  if (/needs your camera/i.test(screen)) pass('says the camera is needed and why');
+  if (/camera.*photograph/i.test(screen)) pass('says the camera is needed and why');
   else fail('says the camera is needed and why', screen.slice(0, 160).replace(/\n/g, ' / '));
   await context.close();
 }
@@ -410,7 +483,16 @@ async function checkAudioOut(browser) {
   await page.waitForTimeout(1200);
   await clearFirstTakeGate(page);
 
-  const listen = page.locator('text=Listen').first();
+  // Asserted rather than assumed: a row off the screen or under the button
+  // would leave every check below testing a control nobody can reach.
+  if (!(await controlsOnScreen(page))) {
+    fail('the setup rows sit on screen above the record button', 'a row is off screen or under the button');
+    await context.close();
+    return;
+  }
+  pass('the setup rows sit on screen above the record button');
+
+  const listen = page.locator('[aria-label^="Listen from bar"]').first();
   if (await listen.count()) {
     await listen.click();
     await page.waitForTimeout(3000);
@@ -421,25 +503,36 @@ async function checkAudioOut(browser) {
     fail('the reference pitch plays', 'no Listen control on the screen');
   }
 
-  // **Silence here is the correct answer.** The default on-mode is visual,
-  // deliberately: a click through the speaker is the one mode that ends up
-  // inside the recording it is supposed to be timing. The audible mode is
-  // chosen on Profile, behind a headphones warning, and is checked there.
+  // **Silence here is the correct answer**, and it is worth more on a real
+  // device than it used to be. The record screen's metronome control was a
+  // two-state toggle; it is a picker now, so the one mode that ends up inside
+  // the recording it is supposed to be timing is offered here rather than only
+  // on Profile. Choosing the silent one has to actually stay silent on the
+  // hardware, which is the half no Chromium gate can answer for.
   await page.evaluate(() => { window.__started = 0; });
-  const metronome = page.locator('[aria-label="Metronome"]');
+  const metronome = page.locator('[aria-label^="Metronome "]').first();
   if (await metronome.count()) {
     await metronome.click();
-    await page.waitForTimeout(2500);
-    const screen = await page.evaluate(() => document.body.innerText || '');
-    const started = await page.evaluate(() => window.__started);
-    if (/visual metronome/i.test(screen) && started === 0) {
-      pass('the metronome defaults to visual, and stays silent');
+    await page.waitForTimeout(600);
+    const visual = page.locator('[aria-label^="Visual."]').first();
+    if (await visual.count()) {
+      await visual.click();
+      await page.waitForTimeout(2500);
+      const chosen = await metronome.getAttribute('aria-label');
+      const started = await page.evaluate(() => window.__started);
+      if (/Visual/i.test(chosen ?? '') && started === 0) {
+        pass('the visual metronome can be chosen here, and stays silent');
+      } else {
+        fail('the visual metronome can be chosen here, and stays silent',
+          `the row reads "${chosen}" and ${started} source(s) played`);
+      }
     } else {
-      fail('the metronome defaults to visual, and stays silent',
-        `mode line missing or ${started} source(s) played`);
+      fail('the visual metronome can be chosen here, and stays silent',
+        'the picker opened without a Visual option');
     }
   } else {
-    fail('the metronome defaults to visual, and stays silent', 'no Metronome control');
+    fail('the visual metronome can be chosen here, and stays silent',
+      'no Metronome control');
   }
 
   await context.close();

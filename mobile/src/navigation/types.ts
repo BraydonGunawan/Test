@@ -15,7 +15,7 @@ export type AddPieceOption = 'scan' | 'import' | 'notation' | 'manual';
 
 export type RootStackParamList = {
   Tabs: undefined;
-  /** The camera is handled inline, in the sheet itself; this covers the other three. */
+  /** Scan has its own screen; this covers the other two options. */
   AddPiece: {
     option: Exclude<AddPieceOption, 'scan'>;
     /** Existing manual piece that imported pages should be read into. */
@@ -42,14 +42,10 @@ export type RootStackParamList = {
    * the whole import. This says which of the two it is, rather than leaving
    * the screen to guess from a session that looks the same either way — a
    * lingering scan someone abandoned looks exactly like one they are adding to.
-   *
-   * **No longer a route.** The camera moved inline everywhere it appears —
-   * `AddPieceSheet`, "Add page", every "photograph instead" fallback — so
-   * there is no longer a screen for `adding`/`attachToPieceId` to be params
-   * of. Kept here as the reasoning behind `captureSession.reset`'s and
-   * `captureSession.appendAll`'s own identical parameters, which is where
-   * that decision actually lives now.
    */
+  Scanner:
+    | { adding?: boolean; attachToPieceId?: string }
+    | undefined;
   /** Pages live in the shared capture session, not in params. */
   CapturedPages: undefined;
   Transcribe: undefined;
@@ -70,6 +66,14 @@ export type RootStackParamList = {
    * survives a re-read that changes how many measures there are.
    */
   MeasureEdit: { pieceId: string; measureNumber: number };
+  /**
+   * Checking a reading against what the app thinks is wrong with it.
+   *
+   * A piece rather than a bar: the whole point is to walk the proposals in one
+   * pass, and a route per proposal would put the musician back on the page
+   * they came to stop re-reading.
+   */
+  ProofRead: { pieceId: string };
   ChangeEmail: undefined;
   ChangePassword: undefined;
   DeleteAccount: undefined;
@@ -83,7 +87,20 @@ export type RootStackParamList = {
   Legal: { document: 'privacy' | 'terms' };
   Help: undefined;
   Acknowledgements: undefined;
-  Record: { pieceId: string };
+  /**
+   * `startAt` opens the take at a bar rather than at the top — Insights'
+   * "Practice bars 21–24" is the caller. The musician can still move it.
+   */
+  Record: { pieceId: string; startAt?: number };
+  /** The practice tempo for a piece, chosen on its own screen from Record. */
+  Tempo: { pieceId: string };
+  /**
+   * The same screen as step 3 of adding a piece (`redesign/SetTempo.dc.html`):
+   * the working tempo, set once, before the score opens for the first time.
+   */
+  SetTempo: { pieceId: string };
+  /** A recording the musician already has, looked at before it is sent. */
+  UploadRecording: { pieceId: string };
   /** The daily warmup. Reads the instrument from preferences, so no params. */
   Warmup: undefined;
   /** The analysis to show. Everything else comes from the API. */

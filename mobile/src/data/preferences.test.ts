@@ -81,6 +81,9 @@ describe('defaults', () => {
       haptics: true,
       reduceMotion: false,
       practiceSetupSeen: false,
+      lastTakeHadSound: null,
+      practiceRole: null,
+      foundVia: null,
     });
   });
 });
@@ -124,6 +127,9 @@ describe('reading storage it does not trust', () => {
       haptics: true,
       reduceMotion: false,
       practiceSetupSeen: false,
+      lastTakeHadSound: null,
+      practiceRole: null,
+      foundVia: null,
     });
   });
 
@@ -188,6 +194,9 @@ describe('setting one preference', () => {
       haptics: false,
       reduceMotion: false,
       practiceSetupSeen: false,
+      lastTakeHadSound: null,
+      practiceRole: null,
+      foundVia: null,
     });
   });
 });

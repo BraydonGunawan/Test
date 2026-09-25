@@ -32,6 +32,13 @@
 import { existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
+import { VERDICT_STATES } from './verdict-states.mjs';
+import {
+  PRACTICE_SETUP_HEADING,
+  PRACTICE_SETUP_REOPEN,
+  PREFERENCES_KEY,
+  TAKE_HEARING,
+} from './screen-copy.mjs';
 
 // Resolved from `mobile/`, where playwright is installed with `--no-save` — a
 // bare import would resolve against this directory instead. See the same note
@@ -223,30 +230,36 @@ if ((await path()).startsWith('/pieces/')) pass('browser forward → piece');
 else fail(`browser forward → ${await path()}`);
 
 await tab('Insights');
+// Every piece is behind "See all" now (`redesign/Insights.dc.html`): the
+// recommended one is the default answer and the rest are asked for.
+await page.getByRole('button', { name: /^See all \d+ pieces$/ }).first().click({ timeout: 10000 });
 await tapTo('Insights piece row', /Caprice No\. 24/, /^\/pieces\/[^/]+$/);
 await tab('Insights');
-await tapTo('Insights next focus', /60 Studies/, /\/record$/);
+// "Worth a look" practises the passage it names, and the take opens there.
+await tapTo('Insights worth a look', /^Practice (bars?|it)/, /\/record$/);
+if (/[?&]startAt=\d+/.test(await page.evaluate(() => location.search)))
+  pass('the worth-a-look passage opens the take at its first bar');
+else fail(`the worth-a-look button opened Record without a start bar: ${await page.evaluate(() => location.search)}`);
 
 /*
-  **A recorded take opens its verdict** — from Insights, which is where the
-  list of them lives.
+  **A recorded take opens its verdict** — from the piece, which is where the
+  list of them lives now.
 
-  It was checked on Today, which had a "Recent practice" card. Today is one
-  photograph with one action on it now, and the takes were only ever a copy of
-  Insights' own "Recent sessions". Same rule, one screen along; the assertion
-  that matters is that a row in that list reaches `/analyses/`, not which tab
-  it was tapped on.
+  It moved twice: Today's "Recent practice" card, then Insights' "Recent
+  sessions", and with the redesign it is the piece's own "See takes"
+  (`redesign/PieceDetail.dc.html`), which lays that piece's takes out under
+  its chart. Same rule, one screen along; what matters is that a row reaches
+  `/analyses/`, not which screen it was tapped on.
 */
-await tab('Insights');
-// The take rows carry their tempo in the accessible name; the "By piece"
-// rows below them do not. `.last()` alone reached the wrong one.
+await open('pieces/fixture-bach-bwv1001');
+await page.getByRole('button', { name: /^See takes$/ }).first().click({ timeout: 10000 });
 await page
-  .getByRole('button', { name: /Sonata No\. 1.*\d+ BPM/ })
+  .getByRole('button', { name: /^Take from .*\d+ BPM/ })
   .first()
   .click({ timeout: 10000 });
 await waitFor('the take row to open a verdict', async () => (await path()).startsWith('/analyses/'));
-if ((await path()).startsWith('/analyses/')) pass(`Insights take row → ${await path()}`);
-else fail(`Insights take row → ${await path()}, expected an analysis`);
+if ((await path()).startsWith('/analyses/')) pass(`a take under the piece's chart → ${await path()}`);
+else fail(`a take under the piece's chart → ${await path()}, expected an analysis`);
 
 /*
   **Today's one action starts a take.** The screen has exactly one button
@@ -256,11 +269,18 @@ else fail(`Insights take row → ${await path()}, expected an analysis`);
   further down.
 */
 await tab('Today');
-await tapTo('Today hero action', /Continue practice/, /\/record$/);
+await tapTo('Today hero action', /^Practice$/, /\/record$/);
 
 // A deep link has no history behind it; back must still reach the parent.
 await open('pieces/fixture-clef-change-study/bars/3');
-await page.getByRole('button', { name: /back/i }).first().click({ timeout: 10000 });
+// A link since the redesign (`BackLink`, "‹ Back to score"): it only goes
+// somewhere. Either role is accepted, so a screen still on the round back
+// button walks the same way.
+await page
+  .getByRole('link', { name: /back/i })
+  .or(page.getByRole('button', { name: /back/i }))
+  .first()
+  .click({ timeout: 10000 });
 await waitFor('back out of the bar editor', async () => (await path()).endsWith('/score'));
 if ((await path()).endsWith('/score')) pass('deep-linked bar editor → back to the score');
 else fail(`deep-linked bar editor → back went to ${await path()}`);
@@ -285,20 +305,56 @@ console.log('\n## Finding a piece in the library');
 // bundle with the old rule: the title was in the document twice and reported
 // visible, while the Library had filtered to nothing.
 //
-// `countLabel` is rendered by this screen alone and is a direct function of
-// what the filter returned, so it cannot be satisfied by a screen that is not
-// being looked at.
+// **Counted inside the results list, not scraped from the page.** This read
+// `countLabel` — "12 pieces found" — which was rendered by this screen alone
+// and so could not be satisfied by a tab that was merely mounted. That line
+// has been removed: it told a musician the length of a list they were looking
+// at, which is the kind of caption §3 law 10 rules out.
+//
+// The replacement keeps the property that made the count work, which is the
+// *scope* rather than the number. `Search results` names the container this
+// screen renders around its rows, so counting inside it cannot be satisfied by
+// Today's mounted copy of a piece title — and it measures the rows themselves
+// rather than a label claiming how many there are, which is the stronger
+// assertion of the two.
 
-/** Type a query and read the Library's own count of what it found. */
+/**
+ * Whether the Library's search band has been opened yet.
+ *
+ * **The magnifier and the field are two controls with two names now**, and
+ * this replaces the trick that relied on them sharing one. The old step
+ * clicked `Search your library`, which resolved to the button while search was
+ * closed and to the field once the button had renamed itself `Close search` —
+ * so one locator opened the search and then typed into it. The field is
+ * always mounted today (`SearchHeader` crossfades to it rather than inserting
+ * it), so both would match and the click would land on the button forever.
+ *
+ * Every call below runs in one uninterrupted block on the Library tab, so one
+ * flag covers it. A step that navigates away has to clear it.
+ */
+let searchBandOpen = false;
+
+/** Type a query and count the rows the Library actually rendered for it. */
 const searchCount = async (query) => {
+  if (!searchBandOpen) {
+    await page
+      .getByRole('button', { name: 'Search', exact: true })
+      .click({ timeout: 10000 });
+    searchBandOpen = true;
+  }
   const field = page.getByLabel('Search your library').first();
-  await field.click({ timeout: 10000 });
   await field.fill(query);
   // Filtered synchronously on each keystroke; one settled frame is enough, and
   // there is no request to wait on.
   await page.waitForTimeout(250);
-  const line = (await leaves()).find((text) => /^\d+ pieces? found$/.test(text));
-  return line === undefined ? null : Number.parseInt(line, 10);
+  const list = page.getByLabel('Search results').first();
+  if ((await list.count()) === 0) {
+    // The list is absent rather than empty — an unsearched library, or a
+    // screen that is not the Library at all. Distinguished from zero results,
+    // which renders the container with nothing in it.
+    return null;
+  }
+  return await list.getByRole('button').count();
 };
 
 const finds = async (what, query, atLeast = 1) => {
@@ -331,20 +387,35 @@ else fail(`adding a word did not narrow: ${bach} → ${bachAdagio}`);
 
 // A search that genuinely matches nothing says so, rather than showing a
 // library that looks empty for no stated reason.
+//
+// **`null` rather than `0` here, and that is the screen being right.** No
+// matches renders the empty state *instead of* the results list, so the
+// container this counts inside is absent — which is a different thing from a
+// container holding nothing, and the sentence is what a musician actually
+// gets. Both halves are asserted: no rows, and a reason.
 const none = await searchCount('zzzznotapiece');
 const nothingText = await leaves();
-if (none === 0 && nothingText.some((line) => /Nothing in your library matches/.test(line)))
+if (none === null && nothingText.some((line) => /Nothing matches/.test(line)))
   pass('a search with no matches explains itself');
-else fail(`a search with no matches: count ${none}, no explanation on screen`);
+else fail(`a search with no matches: rows ${none}, explanation ${nothingText.some((l) => /Nothing matches/.test(l))}`);
 
 // And the way back is a control, not a re-typed field.
 await page.getByRole('button', { name: 'Clear search' }).first().click({ timeout: 10000 });
 await page.waitForTimeout(250);
 const cleared = await leaves();
-// Not "found": an unsearched library counts itself without the word.
-if (cleared.some((line) => /^\d+ pieces$/.test(line)))
-  pass('Clear search restores the whole library');
-else fail('Clear search left the library filtered');
+// **Asserted on the filter lifting, not on a count.** This looked for
+// "20 pieces", the caption that used to sit above the list; with that gone,
+// what says the search was cleared is that the no-matches explanation is no
+// longer on screen and the browsing shelf — which only renders unsearched —
+// is back.
+const stillFiltered = cleared.some((line) => /Nothing in your library matches/.test(line));
+// The four `GROUP_LABELS` in `lib/library.ts`. Rendered upper-case by
+// `SectionHeader`, hence the flag.
+const browsing = cleared.some((line) =>
+  /^(This week|Earlier this month|Longer ago|Not practiced yet)$/i.test(line),
+);
+if (!stillFiltered && browsing) pass('Clear search restores the whole library');
+else fail(`Clear search left the library filtered: explanation ${stillFiltered}, shelf ${browsing}`);
 
 console.log('\n## One reading of the window, and it is a habit only where it is one');
 
@@ -384,15 +455,17 @@ if (onInsights === null) fail('no window headline on Insights at all');
 else pass(`Insights states the window as a habit: "${onInsights}"`);
 
 // A single take is not a habit. The tendency wording must not appear in a row
-// that describes one recording.
-const takeRow = (lines) => lines.find((l) => /·\s*\d+\s*BPM\s*·/.test(l)) ?? null;
-const row = takeRow(insightsText);
+// that describes one recording — which live under a piece's "See takes" now.
+await open('pieces/fixture-bach-bwv1001');
+await page.getByRole('button', { name: /^See takes$/ }).first().click({ timeout: 10000 });
+await page.waitForTimeout(300);
+const row = (await leaves()).find((l) => /^\d+\s*BPM\s*·/.test(l)) ?? null;
 if (row === null) {
-  fail('Insights: no recent-take row found to check');
+  fail('Piece detail: no take row found to check');
 } else if (HEADLINES.some((h) => row.includes(h))) {
-  fail(`Insights: a single take is worded as a habit — "${row}"`);
+  fail(`Piece detail: a single take is worded as a habit — "${row}"`);
 } else {
-  pass(`Insights take row states a verdict, not a habit: "${row}"`);
+  pass(`a take row states a verdict, not a habit: "${row}"`);
 }
 
 console.log('\n## Reading a real notation file');
@@ -489,7 +562,7 @@ console.log('\n## Photographing a piece');
   await scan.waitForTimeout(1500);
 
   const chooser = scan.waitForEvent('filechooser', { timeout: 15000 }).catch(() => null);
-  await scan.getByText('Choose images').first().click({ timeout: 15000 });
+  await scan.getByText('Choose photos').first().click({ timeout: 15000 });
   const picker = await chooser;
 
   if (!picker) {
@@ -512,7 +585,9 @@ console.log('\n## Photographing a piece');
     const numbered = onReview.filter((l) => /^Page \d+$/.test(l));
     const inOrder = numbered.join(',') === 'Page 1,Page 2';
     if (!inOrder) fail(`the review list read ${JSON.stringify(numbered)}`);
-    else if (!onReview.some((l) => /^2 pages$/.test(l)))
+    // The count is on the button now (`redesign/ReviewPages.dc.html`),
+    // where it is what Continue will send.
+    else if (!onReview.some((l) => /^Continue with 2 pages$/.test(l)))
       fail('the review screen does not say how many pages it has');
     else pass('two imported pages arrive in order, and the count agrees');
 
@@ -547,9 +622,9 @@ console.log('\n## Photographing a piece');
       // No backend in this build, so the honest outcome is a refusal that names
       // something a musician can actually do instead.
       const sending = await leaves(scan);
-      const said = sending.find((l) => /needs the backend|could not|sample data/i.test(l));
+      const said = sending.find((l) => /needs the backend|could not|sample (data|mode)/i.test(l));
       if (!said) fail('sending pages without a backend said nothing');
-      else if (!sending.some((l) => /manual/i.test(l)))
+      else if (!sending.some((l) => /manual|by hand/i.test(l)))
         fail(`the refusal names no route that exists: "${said.slice(0, 60)}"`);
       else if (!sending.some((l) => /Back to pages/i.test(l)))
         fail('the refusal offers no way back to the pages just photographed');
@@ -592,7 +667,7 @@ else pass(`a piece being read names the stage the worker reached: "${stageOnPiec
 
 await tapTo(
   'the reading row',
-  /Reading this page/i,
+  /Reading the page/i,
   /^\/pieces\/fixture-reading-in-progress\/score$/,
 );
 
@@ -645,16 +720,18 @@ else pass('a failed page shows the reason the server wrote, word for word');
 // Three ways on, and none of them a dead end: read it again with the pages
 // already stored, photograph it again, or pick different files. A failure
 // screen with no route out is where a piece goes to be abandoned.
-const waysOn = [/Try reading it again/i, /Take new photographs/i, /Choose different images/i];
+const waysOn = [/^Try again$/i, /^Retake photos$/i, /^Choose other photos$/i];
 const missing = waysOn.filter((w) => !failedScore.some((l) => w.test(l)));
 if (missing.length > 0) fail(`a failed page offers no ${missing.join(', ')}`);
-else pass('and offers three ways on: read it again · new photographs · different images');
+else pass('and offers three ways on: try again · retake photos · other photos');
 
-// The piece survives the failure. Losing the title and tempo because the
-// notation could not be read would throw away everything the musician typed.
-if (!failedScore.some((l) => /still in your library/i.test(l)))
-  fail('a failed page does not say the piece is still in the library');
-else pass('and says the piece itself is still there');
+// The piece survives the failure. Losing the title because the notation could
+// not be read would throw away what the musician typed. Checked by the title
+// being on the screen rather than by a sentence promising it: the sentence was
+// cut with the rest of the app's filler (2026-09-23), the title was not.
+if (!failedScore.some((l) => /Concerto in A minor/.test(l)))
+  fail('a failed page lost the piece it belongs to');
+else pass('and the piece itself is still there, by name');
 
 console.log('\n## Repairing a bar the reader got wrong');
 
@@ -677,12 +754,12 @@ await open('pieces/fixture-clef-change-study/bars/3');
 const barOpened = await leaves();
 if (!barOpened.some((l) => /^4 of 4 beats$/.test(l)))
   fail(`the bar editor opened without a beat count: ${JSON.stringify(barOpened.slice(0, 10))}`);
-else if (!barOpened.some((l) => /adds up/i.test(l)))
-  fail('a bar that adds up does not say so');
-else pass('a bar that adds up opens saying "4 of 4 beats" and so');
+else if (barOpened.some((l) => /Tap a note to change it/i.test(l)))
+  fail('a bar that adds up still asks for a change');
+else pass('a bar that adds up opens on "4 of 4 beats", asking for nothing');
 
 // Lengthening the selected note. **Both halves asserted**: a count that moves
-// while the sentence beside it still says the bar adds up is the same
+// while the screen still asks for nothing is the same
 // screen-contradicts-itself fault the agreement checks above exist for.
 await page.getByRole('button', { name: 'Half', exact: true }).first().click();
 await waitFor('the beat count to follow the edit', async () =>
@@ -691,9 +768,9 @@ await waitFor('the beat count to follow the edit', async () =>
 const lengthened = await leaves();
 if (!lengthened.some((l) => /^5 of 4 beats$/.test(l)))
   fail('lengthening a note did not change the beat count');
-else if (lengthened.some((l) => /adds up/i.test(l)))
-  fail('the bar says it adds up at 5 of 4 beats');
-else pass('lengthening a note reads 5 of 4 beats, and it stops saying it adds up');
+else if (!lengthened.some((l) => /Tap a note to change it/i.test(l)))
+  fail('the bar asks for nothing at 5 of 4 beats');
+else pass('lengthening a note reads 5 of 4 beats, and it asks for a change');
 
 await page.getByRole('button', { name: 'Delete this note' }).first().click();
 await waitFor('the beat count to follow the delete', async () =>
@@ -709,7 +786,7 @@ else fail('deleting a note did not change the beat count');
  * throw out every correction they had just made, and there is nowhere to get
  * them back from.
  */
-await page.getByRole('button', { name: 'Save this bar' }).first().click();
+await page.getByRole('button', { name: 'Save', exact: true }).first().click();
 await waitForText('the save to be answered', (l) =>
   /needs the backend|sample data/i.test(l),
 );
@@ -741,11 +818,24 @@ console.log('\n## Telling the app it got a bar wrong');
   await open('analyses/fixture-take-1');
 
   // Measure 5 is one the app called rushing. Measure 11 is "Not timed".
-  const judged = page.getByRole('button', { name: /Measure 5/ }).first();
-  await judged.click({ timeout: 15000 });
+  // The measures are one chart now — a slider to assistive tech, stepped by
+  // the arrow keys on the web — so a measure is selected by stepping it there
+  // rather than by clicking a row.
+  const chart = page.getByRole('slider', { name: /^Bar \d+ of/ }).first();
+  const selectMeasure = async (n) => {
+    await chart.focus({ timeout: 15000 });
+    for (let i = 0; i < 40; i += 1) {
+      const now = Number(await chart.getAttribute('aria-valuenow'));
+      if (now === n) return true;
+      await page.keyboard.press(now < n ? 'ArrowRight' : 'ArrowLeft');
+    }
+    return false;
+  };
+  if (await selectMeasure(5)) pass('the measure chart steps to measure 5 from the keyboard');
+  else fail('the measure chart could not be stepped to measure 5');
 
   const asked = await page
-    .getByText('What actually happened?')
+    .getByText('What did you hear?')
     .first()
     .isVisible()
     .catch(() => false);
@@ -762,16 +852,15 @@ console.log('\n## Telling the app it got a bar wrong');
   // A bar under a written change was never judged, so there is nothing to
   // agree or disagree with — asking would be asking a musician to adjudicate a
   // measurement that was never made.
-  const untimed = page.getByRole('button', { name: /Measure 11/ }).first();
-  const untimedIsAButton = await untimed.count().then((n) => n > 0).catch(() => false);
-  if (!untimedIsAButton) {
-    pass('an untimed bar is not a button, so it cannot be asked about');
-  } else {
-    await untimed.click({ timeout: 5000 }).catch(() => {});
-    const stillOne = (await leaves()).filter((l) => l === 'What actually happened?');
-    if (stillOne.length <= 1) pass('an untimed bar does not ask the question');
-    else fail('an untimed bar offered the correction question');
-  }
+  await selectMeasure(11);
+  const label = (await chart.getAttribute('aria-label')) ?? '';
+  const askedOfUntimed = (await leaves()).includes('What did you hear?');
+  if (!/Not timed/i.test(label)) fail(`measure 11 read as "${label}", not "Not timed"`);
+  else if (askedOfUntimed) fail('an untimed bar offered the correction question');
+  else pass('an untimed bar does not ask the question');
+
+  // Back to the judged one for the answer below.
+  await selectMeasure(5);
 
   // The fixture build has no account to attach a correction to, so this must
   // say so rather than acknowledging something it did not record.
@@ -801,35 +890,6 @@ console.log('\n## A take that did not come back with a verdict');
  * every screen still looks right on its own; a musician whose take failed for
  * good is told to try again, and tries again, and it fails again.
  */
-const VERDICT_STATES = [
-  {
-    id: 'fixture-take-failed',
-    what: 'a failure worth retrying',
-    says: /on our side, not with your playing/i,
-    offers: /^Try again$/i,
-  },
-  {
-    id: 'fixture-take-unrecoverable',
-    what: 'a failure that will not come back',
-    says: /couldn.t process this recording/i,
-    offers: /^Record again$/i,
-  },
-  {
-    id: 'fixture-take-silent',
-    what: 'a silent recording',
-    // The pipeline's own sentence, verbatim — `diagnostics.py` distinguishes a
-    // silent take from a page with no notes read off it, and the screen must
-    // not paraphrase either into the other.
-    says: /completely silent/i,
-    offers: /^Record again$/i,
-  },
-  {
-    id: 'fixture-take-unmatched',
-    what: 'a take that could not be matched to its score',
-    says: /matching your recording to the score/i,
-    offers: /^Record again$/i,
-  },
-];
 
 const said = new Map();
 for (const state of VERDICT_STATES) {
@@ -898,11 +958,12 @@ console.log('\n## Downloading your own data');
 console.log('\n## Setting up a take');
 
 /*
- * **The screen where the clock is chosen, and no sweep had ever seen it.**
- * `pieces/:pieceId/record` renders `PracticeSetup` — the first-take tips —
- * until `practiceSetupSeen` is stored, so the a11y audit's "Record" entry has
- * been auditing the tips since the first sweep. Behind it are eight controls
- * including the tempo steppers and the start-at picker.
+ * **The screen where the clock is chosen.**
+ * `pieces/:pieceId/record` used to render `PracticeSetup` — the pre-flight
+ * checks — for every musician who had not seen it, whatever the checks came
+ * back with. It opens on the controls now, and only steps in front of them
+ * when a check is actually `warn`; both halves of that are asserted here,
+ * because the rule lives in `hasWarning` but the *wiring* lives in a `.tsx`.
  *
  * The tempo matters more than any other setting here: `submitTake` sends it as
  * `target_bpm`, `build_timeline` scales the whole expected timeline by it, and
@@ -910,39 +971,67 @@ console.log('\n## Setting up a take');
  * showed one number and sent another would have a musician judged at a tempo
  * they did not choose, with nothing on screen disagreeing.
  */
-await open('pieces/fixture-bach-bwv1001/record');
-if (!(await leaves()).some((l) => /Before your first take/i.test(l)))
-  fail('the record route did not open on the first-take tips');
-else pass('a first take opens on the tips, not on the controls');
-
-await page.getByRole('button', { name: /Set tempo & record/i }).first().click();
-await waitForText('the recording controls', (l) => /Target tempo/i.test(l));
-
-/** The number beside the BPM label, which is what the take is judged against. */
+/**
+ * The tempo a take is judged at, as the record screen's Tempo row reads it.
+ *
+ * **Its own screen since the redesign** (`redesign/Tempo.dc.html`): the row
+ * shows the number and opens the Tempo screen, where the slider and tap tempo
+ * set it. So the check is the round trip — change it there, and the row the
+ * take is started from must then say the same number, because that is the
+ * number the take sends. Until 2026-09-23 this was a Faster/Slower stepper in
+ * a sheet that had to be raised first; both are gone.
+ */
+const tempoRow = () => page.getByRole('button', { name: /^Tempo \d+/ }).first();
 const targetBpm = async () => {
-  const lines = await leaves();
-  const at = lines.indexOf('BPM');
-  return at > 0 ? lines[at - 1] : null;
+  const name = (await tempoRow().getAttribute('aria-label').catch(() => null)) ?? '';
+  return name.match(/^Tempo (\d+)/)?.[1] ?? null;
 };
+
+await open('pieces/fixture-bach-bwv1001/record');
+await tempoRow().waitFor({ timeout: 20000 });
+if ((await leaves()).some((l) => l.includes(PRACTICE_SETUP_HEADING)))
+  fail('a first take with nothing wrong still opened on a screen of ticks');
+else pass('a first take with nothing wrong opens on the controls');
 
 const opened = await targetBpm();
 if (!opened) fail('the recording screen shows no target tempo');
-else pass(`the tips lead to the controls, at ${opened} BPM`);
+else pass(`the controls carry a target tempo, at ${opened} BPM`);
 
-await page.getByRole('button', { name: 'Faster' }).first().click();
+/**
+ * Open the Tempo screen, step its slider `delta` from the keyboard, and come
+ * back with Done. Answers the number the Tempo screen was showing.
+ */
+const stepTempo = async (delta) => {
+  await tempoRow().click({ timeout: 10000 });
+  const slider = page.getByRole('slider', { name: /^Tempo/ }).first();
+  await slider.focus({ timeout: 10000 });
+  for (let i = 0; i < Math.abs(delta); i += 1) {
+    await page.keyboard.press(delta > 0 ? 'ArrowRight' : 'ArrowLeft');
+  }
+  const shown = await slider.getAttribute('aria-valuenow');
+  await page.getByRole('button', { name: 'Done' }).first().click({ timeout: 10000 });
+  await tempoRow().waitFor({ timeout: 10000 });
+  return shown;
+};
+
+const shownFaster = await stepTempo(1);
 await waitFor('the tempo to rise', async () => (await targetBpm()) !== opened);
 const faster = await targetBpm();
-await page.getByRole('button', { name: 'Slower' }).first().click();
+await stepTempo(-1);
 await waitFor('the tempo to fall back', async () => (await targetBpm()) !== faster);
 const back = await targetBpm();
 
-if (Number(faster) <= Number(opened)) fail(`Faster took ${opened} to ${faster}`);
+if (shownFaster !== faster)
+  // The failure this exists for: a screen that showed one number while the
+  // take went out at another, with nothing on screen disagreeing.
+  fail(`the Tempo screen set ${shownFaster} and the record screen came back with ${faster}`);
+else if (Number(faster) <= Number(opened)) fail(`a step up took ${opened} to ${faster}`);
 else if (back !== opened)
-  // The same step in both directions. A stepper that rose by two and fell by
+  // The same step in both directions. A control that rose by two and fell by
   // one would drift the target every time a musician changed their mind, and
   // the number on screen would still look deliberate.
-  fail(`Slower did not undo Faster: ${opened} → ${faster} → ${back}`);
-else pass(`the tempo steps evenly both ways: ${opened} → ${faster} → ${back}`);
+  fail(`a step down did not undo a step up: ${opened} → ${faster} → ${back}`);
+else pass(`the Tempo screen sets the take's tempo, evenly both ways: ${opened} → ${faster} → ${back}`);
 
 /*
  * The start-at picker. `from_measure` reached `main` once and refused every
@@ -953,31 +1042,95 @@ else pass(`the tempo steps evenly both ways: ${opened} → ${faster} → ${back}
  * `leaves()` here reads the whole document rather than the app container. A
  * probe scoped to `#root` reported this control doing nothing at all.
  */
-const beforePicker = (await leaves()).length;
 await page.getByRole('button', { name: /Start at bar/i }).first().click();
-await waitFor('the start-at sheet to open', async () =>
-  (await leaves()).some((l) => /Start the take at/i.test(l)),
-);
-if ((await leaves()).length <= beforePicker)
-  fail('the start-at control opened nothing');
-else pass('the start-at picker opens and says what the bar governs');
+if (
+  await waitFor('the start-at sheet to open', async () =>
+    (await leaves()).some((l) => l === 'Choose on the score'),
+  )
+)
+  pass('the start-at sheet opens, with a way to choose any bar on the score');
 await page.keyboard.press('Escape');
 await page.waitForTimeout(400);
 
 /*
- * Reopening the tips must come back to the controls. `RecordScreen` branches
- * on `practiceSetupSeen` here: dismissing the tips a *second* time closes them,
+ * Reopening the checks must come back to the controls. `RecordScreen` branches
+ * on `practiceSetupSeen` here: dismissing them a *second* time closes them,
  * while dismissing them the first time leaves the screen entirely. Getting
- * that backwards drops a musician out of the flow for reading the tips.
+ * that backwards drops a musician out of the flow for reading the checks.
+ *
+ * This is also the only door left to them on a take with nothing wrong, which
+ * is most takes — so a regression in it now costs the whole screen rather than
+ * a second way in.
  */
 await open('pieces/fixture-bach-bwv1001/record');
-await page.getByRole('button', { name: /Open recording tips/i }).first().click();
-await waitForText('the tips to reopen', (l) => /Before your first take/i.test(l));
+/*
+ * **Behind ⋮ ("More").** This and "Upload a recording" are the two things
+ * nobody passes through on the way to playing, so the redesign keeps them off
+ * the panel.
+ */
+await page.getByRole('button', { name: 'More' }).first().click({ timeout: 15000 });
+await page.waitForTimeout(400);
+await page.getByRole('button', { name: PRACTICE_SETUP_REOPEN }).first().click();
+await waitForText('the pre-flight to reopen', (l) => l.includes(PRACTICE_SETUP_HEADING));
 await page.getByRole('button', { name: /Back to the piece/i }).first().click();
-await waitForText('the controls to come back', (l) => /Target tempo/i.test(l));
+await tempoRow().waitFor({ timeout: 15000 });
 if ((await path()).endsWith('/record'))
-  pass('reopening the tips comes back to the controls, not out of the flow');
-else fail(`closing the reopened tips left for ${await path()}`);
+  pass('reopening the checks comes back to the controls, not out of the flow');
+else fail(`closing the reopened checks left for ${await path()}`);
+
+/*
+ * **The other half of the gate: a take that does have something wrong.**
+ *
+ * Asserting only that the screen stays out of the way would pass just as well
+ * against a screen deleted outright, which is the failure this whole change is
+ * one step away from. So: a fresh profile whose metronome is already set to
+ * audio — the one mode that can put clicks into the take and have the analysis
+ * count them as playing — and the checks are expected to step in front of the
+ * controls and say so.
+ *
+ * A new page rather than this one, because the offer is once per device and
+ * this page has already had it. Seeded through `localStorage` under the
+ * preferences key, the same way `audit-a11y.mjs` reaches states the app has no
+ * query parameter for.
+ */
+{
+  const bleeding = await browser.newPage({ viewport: { width: 390, height: 844 } });
+  bleeding.on('pageerror', (e) => errors.push(e.message));
+  await bleeding.addInitScript((key) => {
+    window.localStorage.setItem(
+      key,
+      JSON.stringify({ metronomeMode: 'audio_with_headphones' }),
+    );
+  }, PREFERENCES_KEY);
+  await bleeding.goto(`${BASE}/pieces/fixture-bach-bwv1001/record`, {
+    waitUntil: 'domcontentloaded',
+    timeout: 30000,
+  });
+
+  const shown = await (async () => {
+    const deadline = Date.now() + 20000;
+    for (;;) {
+      const lines = await bleeding.evaluate(() =>
+        [...document.querySelectorAll('*')]
+          .filter((el) => el.children.length === 0 && (el.textContent ?? '').trim())
+          .map((el) => el.textContent.trim()),
+      );
+      if (lines.some((l) => l.includes(PRACTICE_SETUP_HEADING))) return lines;
+      if (Date.now() > deadline) return null;
+      await bleeding.waitForTimeout(200);
+    }
+  })();
+
+  if (shown === null) {
+    fail('a take whose metronome will bleed into it was not stopped for');
+  } else if (!shown.some((l) => /headphone/i.test(l))) {
+    fail('the checks opened on a bleeding metronome without naming headphones');
+  } else {
+    pass('a take whose metronome will bleed into it is stopped for, and told why');
+  }
+
+  await bleeding.close();
+}
 
 console.log('\n## A refused microphone');
 
@@ -1172,7 +1325,7 @@ console.log('\n## A take that records');
 
   // The screen says so while the take is running, which is the earliest point
   // the worklet can be shown to have delivered anything at all.
-  const arriving = await awaitLine((l) => /audio received/i.test(l), 15000);
+  const arriving = await awaitLine((l) => l.includes(TAKE_HEARING), 15000);
   if (arriving) pass('the microphone reaches the recorder: "' + arriving + '"');
   else fail('nothing arrived from a microphone that is producing a tone — the worklet did not deliver');
 
@@ -1184,10 +1337,10 @@ console.log('\n## A take that records');
   else {
     // Matched on something **only the verdict screen says**. This was
     // `/measures|tempo|rushed|dragged/`, which the record screen satisfies on
-    // its own — "Target tempo" is right there above the button — so the check
+    // its own — its Tempo row is right there above the button — so the check
     // passed without the take going anywhere, including under a mutation that
     // stopped the worklet delivering a single sample.
-    const verdict = await awaitLine((l) => /across the take|measure by measure/i.test(l), 20000);
+    const verdict = await awaitLine((l) => /across the take|bar by bar/i.test(l), 20000);
     if (verdict) pass('a real take is accepted and comes back with a reading');
     else fail('a real take produced neither a complaint nor a result');
   }

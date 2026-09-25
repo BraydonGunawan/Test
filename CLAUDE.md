@@ -12,6 +12,27 @@ is, and the section they point at is simply not public. They were deliberately
 not rewritten, for the reason §5 gives about pointers: touching fifteen files to
 fix one is how a documentation change becomes a diff nobody reviews.
 
+**`LOCAL_NOTES.md` is not in this repository either, and four passages below
+point at it.** It holds the *identities* this file used to name: which Supabase
+project is the live one, which Cloudflare Pages project is the live site, what
+hosts the backend, and the Actions-minutes history. It is gitignored, so it is
+on the owner's machine and **a session container does not have it** — the same
+situation as the `.env` files §4 describes, and going to look for it costs a
+search that ends in nothing.
+
+It was moved out on 2026-09-17, while assessing the repository for going
+public. None of it is a credential — no key, token or project ref is in it, and
+none has ever been committed here. It is a *map*: harmless alone, and a list of
+what to probe once the schema is published beside it.
+
+**Every passage that used to name one of those identities keeps its lesson and
+now says how to recover the fact with a tool instead** — `list_projects` for
+the live project, `get_workflow_run_usage` for the refusal, which Pages check
+takes real seconds to build. So a session without the file is slower, never
+blocked, and no rule here has had its subject deleted out from under it. That
+last part is the whole difficulty of moving anything out of this file, and §5
+is the standing argument about it.
+
 ## 1. Follow the developer procedures — every session, no exceptions
 
 These are the "Operating principles" and "Build-time activity logging"
@@ -64,14 +85,31 @@ then refused before a runner picks one up — **0 billable milliseconds** on all
 five, a run about five seconds long, log downloads 404ing because no log
 exists, and an empty check-run output. That is an account being refused
 compute, not broken YAML, which fails differently and produces both logs and
-billable time. The cause was exhausted minutes: `intempo` is a **private repo
-on a personal account**, so Actions minutes are billed (public repos are free
-and unlimited), and Free's 2,000 a month had reached 2,032. The owner upgraded
-to Pro (3,000) and run 831 executed the same day — the first since 2026-09-06.
+billable time. The cause both times was **exhausted Actions minutes**: this is
+a private repo on a personal account, so minutes are billed, where a public
+repo's are free and unlimited. The plan, the allowance and the run numbers are
+in `LOCAL_NOTES.md` — gitignored, so a session container does not have it; what
+a session needs is the signature above and the conclusion, which is that **no
+commit can repair this** and it is the owner's billing page.
 
-**Minutes are still finite**, and `app-walk` — two web builds, the walk, the
-devices and two accessibility sweeps — is most of the cost of a run. Preflight
-first; push when you believe it is green.
+**The discriminator is the duration, not the billable figure — and a previous
+version of this paragraph got that wrong.** It said "0 billable ms is the
+tell", which is false: `get_workflow_run_usage` on run 889, which *succeeded*
+and took 347 seconds, also reports 0 billable milliseconds on all five jobs.
+This repository's minutes do not appear through that field at all, so it cannot
+separate a refused run from a green one and the older text above lists it only
+as one marker among four. What separates them is `run_duration_ms` — about
+**5,000 for a refusal against about 347,000 for a real run** — and logs that
+404 because no log was ever written. Per-job minutes have to be *computed* from
+`list_workflow_jobs` timings, rounded up per job, rather than read off a
+billing number.
+
+**The repository is public as of 2026-09-18**, so the private-repository minute
+allowance described above is historical rather than the current gate. Actions
+is running again. A first workflow from a fork can still stop at
+`action_required` until a maintainer approves it; that is an approval gate, not
+the five-second billing refusal above. `app-walk` remains the longest job.
+Preflight first; push when you believe it is green.
 
 **Its first working run failed two jobs, and both were defects in checks rather
 than in the app**: `check-brand-assets.py` could not tell "the art is wrong"
@@ -92,10 +130,12 @@ rather than what was pushed.
 **Three of the four Cloudflare Pages checks on every PR are permanently red and
 are not yours.** `front`, `intempo` and `i` are abandoned projects still wired
 to this repo — `front` builds the `frontend/` tree deleted on 2026-09-09 — and
-they fail in zero seconds on every commit, including on `main`. The live site
-is the project named **`idk`** (`idk-41z.pages.dev`), and that is the only
-Pages check worth reading. Their build settings live in the Cloudflare
-dashboard, so no commit can repair them; deleting them is the owner's.
+they fail in zero seconds on every commit, including on `main`. **Exactly one
+of the four is the live site and the only one worth reading**; it is named in
+`LOCAL_NOTES.md`, and without that file you can still tell which: it is the one
+that takes real seconds to build and passes, where the abandoned three fail in
+zero. Their build settings live in the Cloudflare dashboard, so no commit can
+repair them; deleting them is the owner's.
 
 **The session container runs a Postgres, and the migrations gate had been
 skipped for want of it.** Every session read "no `DATABASE_URL`" as "there is
@@ -119,10 +159,13 @@ Supabase SQL editor" and nobody checked whether that was still the only route.
 **Before calling anything owner-blocked, check whether a tool in this session
 can do it.**
 
-The live project is the one named **`intempo-dev`** — both `.env` files point
-at it, and it is what `apply_migration` should target. `list_projects` gives its
-ref; it is deliberately not written down here. The project literally named
-`intempo` is paused and nothing points at it.
+**Which project is the live one matters, and more than one of them looks
+plausible** — including one whose name is exactly this repository's, which is
+paused and which nothing points at. Targeting that one would apply a migration
+to a database no deploy reads. The live project's name is in `LOCAL_NOTES.md`;
+`list_projects` is how you find it without that file, and the discriminator is
+`status: ACTIVE_HEALTHY` plus a schema `list_migrations` shows to be in step
+with `migrations/`. Neither the name nor the ref is written down here.
 
 **The rest of the operating principles:**
 
@@ -136,11 +179,31 @@ ref; it is deliberately not written down here. The project literally named
    gold-plate: "best" means the best version *of what was asked for*, not more
    than was asked for. Speed is the one thing still worth leaving alone until
    something is measurably slow — measure, then optimise.
-4. **No `print`/`console.log` debug shipped.** Real logger from day one (`loguru` for Python, `pino` for JS).
+4. **No `print`/`console.log` debug shipped.** Real logger from day one —
+   **which here means stdlib `logging` in the backend and no ad-hoc event
+   logging in `mobile/`.** Native release builds send unhandled crashes to
+   Sentry when `EXPO_PUBLIC_SENTRY_DSN` is configured; that owner-authorized
+   crash path is not a general application logger. The web build carries no
+   reporter at all (`lib/crashReporting.web.ts`) — the SDK was a third of the
+   page's weight. The rule used to name `loguru` for Python
+   and `pino` for JS, and
+   **neither is in this repository**: not in `pyproject.toml`, not in `uv.lock`,
+   not in `package.json`, not in a single source file, and neither appears in
+   any manifest or source file across the 98 commits a session's shallow clone
+   can see — only in this sentence's own predecessor. Reaching for either on the
+   instruction's word costs a dependency the project does not want, and `pino`
+   is a server-side logger that does not belong in a React Native app at all.
+   What the backend actually does is
+   `logging.getLogger("intempo.<area>")` — `intempo.analysis`, `intempo.ocr`,
+   `intempo.scores`, `intempo.me`, `intempo.transcription`, `intempo.training`
+   — so a new log line joins that hierarchy rather than starting a second one.
+   Outside the release crash reporter, the two `console` calls below are the
+   whole of mobile logging, which is deliberate rather than a gap.
    Enforced in `mobile/` since 2026-09-03 (`no-console`, error). Two lines are
    exempt with a written reason: `App.tsx`'s boot line naming whether the build
-   is on fixtures, and `ErrorBoundary.componentDidCatch` — the only record a
-   crash leaves. **The app had no linter at all until then**, while six files
+   is on fixtures, and `ErrorBoundary.componentDidCatch` — the local fallback
+   when a release crash cannot reach Sentry. **The app had no linter at all
+   until then**, while six files
    carried `eslint-disable` directives for one; `react-hooks/rules-of-hooks` is
    the rule it was worth installing for, since a hook below an early return is
    React error #310, which this project has shipped and which compiles,
@@ -149,7 +212,7 @@ ref; it is deliberately not written down here. The project literally named
    (`frontend/`) that CI also ignored; it was deleted on 2026-09-09 and
    `mobile/` is now the only JavaScript in the repository.
 5. **Smoke-test the happy path manually** after each batch, not just automated tests.
-6. **Tag the end of every batch**: when the DoD is met, `git tag batch-N-done` and push the tag. These are the known-good rollback anchors.
+6. **Tag the end of every batch**: when the DoD is met, `git tag batch-N-done` and push the tag. These are the known-good rollback anchors — so check `git ls-remote --tags origin` before writing one, because a shallow session clone shows none of them and re-tagging moves an anchor (see §4).
 7. **Externalize magic numbers to config** (see `backend/config.toml`) so tuning never requires a code edit.
 8. **Be honest about DoD status.** If part of a Definition of Done can't be met in-session (e.g. it needs a human ear or real recordings), say so plainly in `EDIT_LOG.md` and the PR — never claim it's done.
 
@@ -197,11 +260,17 @@ the user's rules, not suggestions to weigh against convenience.
    Spacing is a system, not a per-component guess.
 6. **Rounded containers, pills, gradients, shadows, borders and floating
    elements are exceptions, not the default styling language.** Reach for
-   typography and spacing first. **The control layer is the one exception**
-   (amended 2026-09-06): navigation, toolbars, buttons and floating panels are
-   floating glass capsules — `mobile/src/components/primitives/GlassSurface`.
-   That list *is* the definition of chrome for this rule; content keeps the rule
-   in full and may never use the material.
+   typography and spacing first. **The bottom navigation bar is the one
+   exception** (amended 2026-09-20, narrowing the 2026-09-06 amendment). That
+   earlier version made "navigation, toolbars, buttons and floating panels"
+   into floating glass capsules, and the result was the material on nearly
+   every control in the app. The exception is now **one element**:
+   `navigation/BottomTabBar`, the only thing on screen at all times.
+   Everything else is a normal control — a solid fill and a hairline, from
+   `colors.surface` and `colors.border`, or `onDarkFill` and `onDarkMuted`
+   over a photograph, because an ivory disc on the Today hero is a hole in the
+   picture. `GlassSurface` still exists and the bar still uses it; **nothing
+   else may**. Content keeps the rule in full, as it always did.
    **The bottom bar is not covered by that exception and never carries a
    gradient** (amended 2026-09-12, asked for three times). The glass material's
    specular catch is light across a small curved capsule; across the full width
@@ -278,28 +347,58 @@ open. `git log -- frontend/` is where the old tree went.
   built a screen in the wrong palette. Deleting that tree is what finally made
   the instruction unambiguous.
 
-**Honest DoD status.** `git tag` is the answer. Batches **0, 1 and 2 are tagged
-and pushed**; **3 and 4 are marked ✅ and are not tagged**, so by this file's own
-Definition of Done they are not done; 5 onward are ⏳. The screens are verified
-*visually*, not end-to-end.
+**Honest DoD status.** `git tag` is the answer — **but fetch the tags first, or
+it answers with the opposite of the truth.** The session container's clone is
+shallow and carries no tags, so a bare `git tag` prints **nothing**, which reads
+as "no batch has ever been tagged, so by this file's own Definition of Done
+nothing is done". Three are:
+
+    git fetch --tags origin && git tag
+
+That is the same mistake as the three in §1, and here it is this file that
+causes it: **before reporting a batch untagged, check whether the tag is on the
+remote.** `git ls-remote --tags origin` answers without touching the working
+copy. Rule 6's `git tag batch-N-done` also succeeds locally against a name that
+already exists on the remote, and the push is then rejected — recoverable, but
+the way to not spend a session on it is to look first.
+
+Batches **0, 1 and 2 are tagged and pushed** (`batch-0-done`, `batch-1-done`,
+`batch-2-done`, alongside `spec-v1`); **3 and 4 are marked ✅ and are not
+tagged**, so by this file's own Definition of Done they are not done; 5 onward
+are ⏳. The screens are verified *visually*, not end-to-end.
 
 What each remaining gate is actually waiting on, measured 2026-09-09 rather than
 repeated — because "blocked on Supabase keys" had become a blanket claim that
 was no longer true of all of it:
 
-- **The schema** — *not blocked.* See §1. `intempo-dev` is fully in step with
-  the code as of 2026-09-09; every column and table `readiness.py` requires is
-  present.
+**First, about the two `.env` files the entries below describe: in a session
+container there are none.** `.env` and `.env.*` are gitignored, so a fresh
+clone has `backend/.env.example` and nothing else — no `backend/.env`, no
+`mobile/.env`, anywhere in the tree. What those entries say about their
+contents is true of the owner's machine, not of the one you are on, and going
+to look costs a search that ends in nothing. Two things follow and both are
+fine: a web build made here is a **fixtures build by construction**, because
+`environment.ts` switches on the presence of all three `EXPO_PUBLIC_*` values
+and absence is the safe direction; and `preflight.py --full`'s
+`env_moved_aside` has nothing to move, which it handles. Nothing here is
+broken — but "the anon key is set in both `.env` files" reads like a file you
+can open, and you cannot.
+
+- **The schema** — *not blocked.* See §1. The live project was fully in step
+  with the code as of 2026-09-17; every column and table `readiness.py`
+  requires is present, and `list_migrations` is how you confirm that rather
+  than trusting this line.
 - **upload→OCR→save** — *not blocked on keys, and a session got this wrong on
   2026-09-11.* `SUPABASE_SERVICE_ROLE_KEY`, `ANTHROPIC_API_KEY` and
   `GEMINI_API_KEY` are empty in `backend/.env`, and that file is **this
   container's scratch configuration, not the deployment's**. The backend runs
-  on Render, which holds its own environment; the owner set those keys there,
-  and `GET /v1/ready` on the deployed API answered `"ready": true` with an
-  empty `blocking` list. **Ask the running service, never the local `.env`** —
-  `readiness.py` exists to be asked, and the session container's proxy may
-  refuse `onrender.com`, in which case say you could not check rather than
-  reading the file and calling it an answer. Same shape as the two mistakes in
+  on a managed host that holds its own environment — named with its URL in
+  `LOCAL_NOTES.md` — the owner set those keys there, and `GET /v1/ready` on the
+  deployed API answered `"ready": true` with an empty `blocking` list. **Ask
+  the running service, never the local `.env`** — `readiness.py` exists to be
+  asked, and the session container's proxy may refuse that host, in which case
+  say you could not check rather than reading the file and calling it an
+  answer. Same shape as the two mistakes in
   §1: before calling something unconfigured, check whether the thing that
   actually runs it is configured.
 - **Live magic-link auth** — the anon key *is* set in both `.env` files. What is

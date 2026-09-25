@@ -1,6 +1,7 @@
-import { useNavigation } from '@react-navigation/native';
+import { useIsFocused, useNavigation } from '@react-navigation/native';
+import { StatusBar } from 'expo-status-bar';
 import { useCallback, useEffect, useState } from 'react';
-import { StyleSheet } from 'react-native';
+import { Platform, StyleSheet } from 'react-native';
 
 import { AddPieceSheet } from '../../components/pieces/AddPieceSheet';
 import {
@@ -8,25 +9,24 @@ import {
   PageHeader,
   ScreenContainer,
 } from '../../components/primitives';
-import { useRecentTakes } from '../../data/hooks/useLatestTake';
 import { useMe } from '../../data/hooks/useMe';
 import { useCurrentPiece, useLibrary } from '../../data/hooks/usePieces';
 import { practiceTempo, usePracticeTempos } from '../../data/practiceTempo';
 import type { Piece } from '../../data/types';
-import { describeLoadError } from '../../data/api/describeError';
-import { getAnalysis } from '../../data/api/analyses';
-import { ApiError } from '../../data/api/client';
+import { describeLoadError } from '../../data/describeLoadError';
 import {
   forgetPendingAnalysis,
   usePendingAnalysis,
 } from '../../data/practice/pendingAnalysis';
+import { readPendingAnalysisStatus } from '../../data/practice/pendingAnalysisStatus';
 import { getGreeting } from '../../lib/greeting';
 import type { TabScreenNavigation } from '../../navigation/types';
 import { PracticeHero, useHeroHeight } from './PracticeHero';
+import { RiseIn } from './RiseIn';
 import { heroContentFor, pendingLineFor } from './heroContent';
 import { useAddPieceOption } from '../../navigation/useAddPieceOption';
-import { useAddPieceCapture } from '../../navigation/useAddPieceCapture';
 import { loadStateFor } from '../../lib/loadState';
+import { shouldWarmTabs, warmTabs } from '../../lib/warmTabs';
 
 /**
  * Today is one screen, and it does not scroll.
@@ -45,8 +45,8 @@ import { loadStateFor } from '../../lib/loadState';
  * the repertoire queue was a ranking over the Library; the warmup is a row in
  * Profile's Practice section now.
  *
- * What is left is what the screen is for: which piece to play, how it went
- * last time, one button that starts a take, and a way to add a piece. One
+ * What is left is what the screen is for: which piece to play, one button
+ * that starts a take, and a way to add a piece. One
  * dominant focal point (§3 law 4), and the thumb zone belongs to the action
  * rather than to a list (§3 law 7).
  *
@@ -57,15 +57,14 @@ import { loadStateFor } from '../../lib/loadState';
  */
 export function TodayScreen() {
   const navigation = useNavigation<TabScreenNavigation<'Today'>>();
-  // The whole screen is the dark ground, and `ScreenContainer` needs that in
-  // points to tell the floating chrome which material to wear.
+  // The photograph above the ivory fall is the dark ground, and
+  // `ScreenContainer` needs that in points to tell the floating chrome which
+  // material to wear. The bar sits on the ivory, so it wears the light one.
   const heroHeight = useHeroHeight();
   const currentPiece = useCurrentPiece();
   // Only to name the piece a pending take belongs to. Shared cache with the
   // Library tab, so this is a read rather than a second fetch.
   const library = useLibrary();
-  // One, because one is all the hero says anything about.
-  const recentTakes = useRecentTakes(1);
   const me = useMe();
   const [addSheetVisible, setAddSheetVisible] = useState(false);
   const pendingAnalysis = usePendingAnalysis();
@@ -95,21 +94,15 @@ export function TodayScreen() {
     }
     setPendingCheck('checking');
     try {
-      const analysis = await getAnalysis(pendingAnalysisId);
-      setPendingCheck(
-        analysis.status === 'done' ||
-          analysis.status === 'failed' ||
-          analysis.status === 'failed_recoverable'
-          ? 'ready'
-          : 'working',
-      );
-    } catch (error) {
-      if (error instanceof ApiError && error.status === 404) {
+      const status = await readPendingAnalysisStatus(pendingAnalysisId);
+      if (status === 'missing') {
         // It belongs to an old/deleted account or was removed with its piece.
         await forgetPendingAnalysis(pendingAnalysisId);
         setPendingCheck(null);
         return;
       }
+      setPendingCheck(status);
+    } catch {
       setPendingCheck('unavailable');
     }
   }, [pendingAnalysisId]);
@@ -136,7 +129,6 @@ export function TodayScreen() {
     // Dispatch first. If the app closes on the exact boundary, leaving the
     // hand-off behind is harmless and preferable to losing the result.
     void forgetPendingAnalysis(pendingAnalysis.analysisId);
-    void recentTakes.refetch();
   }
 
   // Straight to a take: what someone means by "continue practicing" is
@@ -155,14 +147,36 @@ export function TodayScreen() {
   const handleSelectOption = useAddPieceOption(() =>
     setAddSheetVisible(false),
   );
-  const handleCaptured = useAddPieceCapture(() => setAddSheetVisible(false));
-
-  const take = recentTakes.data?.[0] ?? null;
 
   const load = loadStateFor({
     isError: currentPiece.isError,
     hasData: currentPiece.data !== undefined,
   });
+
+  // Build the other tabs, and so fetch their data, once this one has drawn —
+  // so a first visit to Profile is as quick as a second (`lib/warmTabs.ts`).
+  // Above the early return below, like every hook here.
+  const drawn = load !== 'loading';
+  useEffect(() => {
+    if (!drawn) {
+      return;
+    }
+    const connection =
+      Platform.OS === 'web'
+        ? (globalThis.navigator as { connection?: { saveData?: boolean } } | undefined)
+            ?.connection
+        : undefined;
+    if (!shouldWarmTabs(connection)) {
+      return;
+    }
+    return warmTabs(
+      (tab) => navigation.preload(tab),
+      (run, ms) => {
+        const timer = setTimeout(run, ms);
+        return () => clearTimeout(timer);
+      },
+    );
+  }, [drawn, navigation]);
 
   if (load === 'unavailable') {
     return (
@@ -186,10 +200,6 @@ export function TodayScreen() {
   }
 
   const workingBpm = piece ? practiceTempo.for(piece.id, piece.markedBpm) : 0;
-  // Only when it is genuinely this piece's take. Against the API it always is;
-  // a fixture or a deleted score could disagree, and a verdict about a
-  // different piece under this title would be a lie.
-  const headline = piece && take?.pieceId === piece.id ? take.headline : null;
 
   return (
     /*
@@ -204,46 +214,45 @@ export function TodayScreen() {
       darkGround={heroHeight}
       contentStyle={styles.page}
     >
-      <PracticeHero
-        /*
-          Null while the piece is still coming: the same photograph, the same
-          wash, nothing written on it yet — so the screen does not jump when
-          the answer arrives. `heroContentFor` covers the account with no
-          pieces at all, which is a real state of this screen rather than a
-          fallback.
-        */
-        content={
-          load === 'loading'
-            ? null
-            : heroContentFor({
-                piece,
-                workingBpm,
-                lastTakeHeadline: headline,
-              })
-        }
-        greeting={getGreeting()}
-        name={me.data?.displayName ?? null}
-        onAction={() => (piece ? openPractice(piece) : setAddSheetVisible(true))}
-        onAdd={() => setAddSheetVisible(true)}
-        pending={
-          pendingAnalysis && pendingCheck
-            ? pendingLineFor(pendingCheck, pendingPiece?.title ?? null)
-            : null
-        }
-        onPending={
-          pendingCheck === 'ready'
-            ? openPendingVerdict
-            : pendingCheck === 'checking'
-              ? undefined
-              : () => void checkPendingAnalysis()
-        }
-      />
+      <LightStatusBarWhileFocused />
+      <RiseIn>
+        <PracticeHero
+          /*
+            Null while the piece is still coming: the same photograph, the same
+            wash, nothing written on it yet — so the screen does not jump when
+            the answer arrives. `heroContentFor` covers the account with no
+            pieces at all, which is a real state of this screen rather than a
+            fallback.
+          */
+          content={
+            load === 'loading'
+              ? null
+              : heroContentFor({ piece, workingBpm })
+          }
+          greeting={getGreeting()}
+          name={me.data?.displayName ?? null}
+          onAction={() => (piece ? openPractice(piece) : setAddSheetVisible(true))}
+          onAdd={() => setAddSheetVisible(true)}
+          onRecent={() => navigation.navigate('Insights')}
+          pending={
+            pendingAnalysis && pendingCheck
+              ? pendingLineFor(pendingCheck, pendingPiece?.title ?? null)
+              : null
+          }
+          onPending={
+            pendingCheck === 'ready'
+              ? openPendingVerdict
+              : pendingCheck === 'checking'
+                ? undefined
+                : () => void checkPendingAnalysis()
+          }
+        />
+      </RiseIn>
 
       <AddPieceSheet
         visible={addSheetVisible}
         onClose={() => setAddSheetVisible(false)}
         onSelect={handleSelectOption}
-        onCaptured={handleCaptured}
       />
     </ScreenContainer>
   );
@@ -265,3 +274,19 @@ const styles = StyleSheet.create({
     alignSelf: 'center',
   },
 });
+
+/**
+ * The status bar sits on the photograph, so it is light while Today is the
+ * screen — and only then: tabs stay mounted, and a light status bar left
+ * behind would vanish on the ivory of every other tab.
+ *
+ * **Its own component so the focus lives here and not in `TodayScreen`.**
+ * `useIsFocused` re-renders whatever calls it on every change of tab, and it
+ * was called at the top of the screen — so leaving Today and coming back redrew
+ * the hero, photograph included, to flip one status bar. Here it redraws
+ * nothing but the status bar.
+ */
+function LightStatusBarWhileFocused() {
+  const focused = useIsFocused();
+  return focused ? <StatusBar style="light" /> : null;
+}

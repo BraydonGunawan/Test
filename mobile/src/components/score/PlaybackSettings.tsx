@@ -3,7 +3,8 @@ import { Pressable, StyleSheet, View } from 'react-native';
 
 import { MAX_BPM, MIN_BPM } from '../../data/practiceTempo';
 import type { TempoBeatUnit } from '../../data/types';
-import { MIN_TOUCH_TARGET, spacing } from '../../design';
+import { BORDER_WIDTH, MIN_TOUCH_TARGET, spacing } from '../../design';
+import { ROW_PADDING_VERTICAL } from '../rowMetrics';
 import {
   displayTempoBpm,
   formatTempo,
@@ -13,13 +14,13 @@ import {
 } from '../../lib/tempo';
 import {
   entryAccessibilityLabel,
-  entryLabel,
+  entryRowLabel,
   entrySheetTitle,
   type EntryScope,
 } from '../../lib/score/entryCopy';
-import { ChevronRight } from '../icons';
+import { TrailingChevron } from '../primitives/TrailingChevron';
 import type { ScoreJson } from '../../data/types';
-import { ICON_SIZE, ICON_STROKE_WIDTH, colors } from '../../design';
+import { colors } from '../../design';
 import { BottomSheet } from '../overlays/BottomSheet';
 import { StartBarPicker } from './StartBarPicker';
 import { TempoStepper } from '../practice/TempoStepper';
@@ -119,9 +120,6 @@ export function PlaybackSettings({
       // The picker is a page of music to read, so it gets the screen. Without
       // the score there is nothing to read and the sheet stays a sheet.
       expand={Boolean(score)}
-      // The engraved page reads as printed on the app's own background, not
-      // as a card floating above it.
-      tone="page"
     >
       {score ? (
         <StartBarPicker
@@ -134,65 +132,59 @@ export function PlaybackSettings({
     </BottomSheet>
   );
 
-  // **A setting gets a row; a playback tweak gets a line.** Where the bar
-  // decides what the take is — and so what the analysis judges — it is a real
-  // setting and looks like one: a labelled row with its value and a chevron,
-  // the same furniture as every other setting in the app. Accent-coloured
-  // text saying "Start at bar 1" did not read as a control at all, and the
-  // owner said so.
-  if (entry === 'take' && canPickBar) {
-    return (
-      <>
-        <Pressable
-          onPress={() => setPickingBar(true)}
-          disabled={disabled}
-          accessibilityRole="button"
-          accessibilityLabel={entryAccessibilityLabel(entry, fromMeasure)}
-          style={({ pressed }) => [styles.settingRow, pressed && styles.pressed]}
-        >
-          <Text variant="body" color={disabled ? 'textTertiary' : 'textSecondary'}>
-            Start at
-          </Text>
-          <View style={styles.settingValue}>
-            <Text variant="body" color={disabled ? 'textTertiary' : 'textPrimary'}>
-              Bar {fromMeasure}
-            </Text>
-            <ChevronRight
-              size={ICON_SIZE.sm}
-              strokeWidth={ICON_STROKE_WIDTH}
-              color={disabled ? colors.textTertiary : colors.textSecondary}
-            />
-          </View>
-        </Pressable>
-        {barSheet}
-      </>
-    );
-  }
+  /*
+    **Both of these are rows, and both used to be a line.**
 
+    The comment this replaces read: *"A setting gets a row; a playback tweak
+    gets a line. Where the bar decides what the take is — and so what the
+    analysis judges — it is a real setting and looks like one... Accent-coloured
+    text saying 'Start at bar 1' did not read as a control at all, and the owner
+    said so."* The Record screen was given the row; the score screen kept the
+    line on the strength of that distinction.
+
+    The owner has now reported the same thing about the score screen. The
+    distinction was a reasonable call when everything around it was accent
+    text; the composition underneath it has changed, and the rest of that
+    screen is ruled rows with chevrons — so the line is the one orphan on it,
+    and the same words that did not read as a control there do not read as one
+    here either.
+
+    It also fixes a duplicate. The line rendered "Listen from bar 1 · 92 BPM"
+    four lines under a metadata row already saying "92 BPM", with nothing to
+    say the second one was a control and the first was a fact. Labelled rows
+    say which is which.
+  */
   return (
-    <View style={styles.row}>
+    /*
+      **`stretch`, because the rows below say `stretch` and that is not
+      enough.** `alignSelf` resolves against the *parent*, and this wrapper is
+      the parent now — so a row that stretches to a wrapper which has itself
+      shrunk to its content is a row the width of its own text, with the label
+      and the value touching. Measured: "Listen fromBar 1" on a 290pt row
+      inside a 390pt screen.
+    */
+    <View style={styles.settings}>
       {canPickBar ? (
         <Pressable
           onPress={() => setPickingBar(true)}
           disabled={disabled}
           accessibilityRole="button"
           accessibilityLabel={entryAccessibilityLabel(entry, fromMeasure)}
-          style={({ pressed }) => [styles.target, pressed && styles.pressed]}
+          style={({ pressed }) => [styles.row, pressed && styles.pressed]}
         >
-          {/* The words depend on what the bar governs — see `entryCopy`. This
-              used to say "Listen from" on both screens, with a comment saying
-              a bare "From bar 1" on the Record screen "reads as where the take
-              starts, which it is not". It is now, so it says so. */}
-          <Text variant="metadataSmall" color={disabled ? 'textTertiary' : 'accentText'}>
-            {entryLabel(entry, fromMeasure)}
+          {/* The words depend on what the bar governs — see `entryCopy`. */}
+          <Text
+            variant="rowLabel"
+            color={disabled ? 'textTertiary' : 'textPrimary'}
+            style={styles.label}
+          >
+            {entryRowLabel(entry)}
           </Text>
+          <Text variant="rowLabel" color={disabled ? 'textTertiary' : 'textSecondary'}>
+            Bar {fromMeasure}
+          </Text>
+          <TrailingChevron />
         </Pressable>
-      ) : null}
-
-      {canPickBar && onBpmChange ? (
-        <Text variant="metadataSmall" color="textTertiary">
-          ·
-        </Text>
       ) : null}
 
       {onBpmChange ? (
@@ -201,11 +193,25 @@ export function PlaybackSettings({
           disabled={disabled}
           accessibilityRole="button"
           accessibilityLabel={`Playback tempo ${formatTempo(bpm, beatUnit)}. Change.`}
-          style={({ pressed }) => [styles.target, pressed && styles.pressed]}
+          style={({ pressed }) => [styles.row, pressed && styles.pressed]}
         >
-          <Text variant="metadataSmall" color={disabled ? 'textTertiary' : 'accentText'}>
+          {/*
+            "Listen at", not "Tempo". The number beside it is the *playback*
+            tempo and the page's own marked tempo sits under the music a few
+            lines up; two rows both called tempo, with different numbers, is
+            the confusion `tempoBeatUnit` already exists to prevent.
+          */}
+          <Text
+            variant="rowLabel"
+            color={disabled ? 'textTertiary' : 'textPrimary'}
+            style={styles.label}
+          >
+            Listen at
+          </Text>
+          <Text variant="rowLabel" color={disabled ? 'textTertiary' : 'textSecondary'}>
             {formatTempo(bpm, beatUnit)}
           </Text>
+          <TrailingChevron />
         </Pressable>
       ) : null}
 
@@ -246,51 +252,36 @@ export function PlaybackSettings({
 
 const styles = StyleSheet.create({
   /**
-   * Padded to a real touch target.
+   * The app's list row (`rowMetrics`, `typography.rowLabel`, `TrailingChevron`),
+   * the same as the score's own action rows under it.
    *
-   * These are one line of `metadataSmall`, which measured **18pt tall** — a
-   * control at less than half the platform minimum, on the two settings this
-   * panel exists for. Padding rather than `hitSlop` because padding is in the
-   * layout and can be measured; a hit area nothing can see is a hit area
-   * nothing checks.
+   * **These were their own row until 2026-09-23**: 44pt with a 16pt chevron,
+   * in a group closed by a bottom rule and set off by a margin — so on the
+   * score screen "Listen from" and "Listen at" sat in a shorter list of their
+   * own above "See every bar" and "Change the clef", with a gap between the
+   * two. The owner: "Why not evenly spaced". One list now, one rhythm.
    */
-  target: {
-    minHeight: MIN_TOUCH_TARGET,
-    justifyContent: 'center',
+  settings: {
+    alignSelf: 'stretch',
+    marginTop: spacing.lg,
   },
   row: {
+    // **Full width, whatever the parent centres.** A `space-between` row that
+    // is only as wide as its content puts the name and the value touching.
+    alignSelf: 'stretch',
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'center',
-    gap: spacing.sm,
-    // Close to the button it belongs to. On the Record screen the next control
-    // is "Recording tips", and even spacing would make three unrelated things
-    // read as one list.
-    marginTop: spacing.sm,
+    gap: spacing.md,
+    minHeight: MIN_TOUCH_TARGET,
+    paddingVertical: ROW_PADDING_VERTICAL,
+    borderTopWidth: BORDER_WIDTH,
+    borderTopColor: colors.border,
+  },
+  label: {
+    flex: 1,
   },
   pressed: {
     opacity: 0.6,
-  },
-  settingRow: {
-    // **Full width, whatever the parent centres.** The Record screen's control
-    // column centres its children, and a `space-between` row that is only as
-    // wide as its content puts "Start at" and "Bar 1" touching. A setting row
-    // spans the screen the way every other setting row in the app does.
-    alignSelf: 'stretch',
-    minHeight: MIN_TOUCH_TARGET,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    marginTop: spacing.lg,
-    paddingVertical: spacing.sm,
-    borderTopWidth: StyleSheet.hairlineWidth,
-    borderBottomWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.border,
-  },
-  settingValue: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: spacing.xs,
   },
   tempoSheet: {
     paddingBottom: spacing.lg,

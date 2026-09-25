@@ -5,7 +5,7 @@
     "version": "1.0.0",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
-    "userInterfaceStyle": "automatic",
+    "userInterfaceStyle": "light",
     "backgroundColor": "#F7F2E9",
     "plugins": [
       [
@@ -28,7 +28,8 @@
         {
           "photosPermission": "InTempo reads photos of sheet music you choose, so they can be transcribed."
         }
-      ]
+      ],
+      "@sentry/react-native"
     ],
     "ios": {
       "bundleIdentifier": "com.intempo.app",

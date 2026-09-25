@@ -264,6 +264,30 @@ def test_every_column_migration_has_a_readiness_check() -> None:
     # `database` check long before any column is looked for.
     missing = [name for name in missing if not name.startswith("001")]
 
+    #: Migrations whose column the code does **not** write yet, named here for
+    #: the same reason 004 is named above: absent by argument rather than by
+    #: oversight.
+    #:
+    #: `REQUIRED_COLUMNS` says what it is for in its own first line — "columns
+    #: this build writes to". A column the build does not touch cannot belong
+    #: there, because `/v1/ready` would then answer "not ready" for a
+    #: deployment able to do everything the code actually does. That is the
+    #: false alarm this whole module exists to avoid, pointed the other way.
+    #:
+    #: **Each entry is a debt, not a dispensation.** The moment any code reads
+    #: or writes the column, it moves into `REQUIRED_COLUMNS` and leaves this
+    #: set — and a deployment without it goes back to being a real fault.
+    AHEAD_OF_THE_CODE = {
+        # `analyses.audio_reclaimed_at`. Recovered from the live project rather
+        # than written: it was applied to the live project on 2026-09-13 and no
+        # file here created it, so `check-migrations.py` was building a schema
+        # two days behind Supabase and agreeing with itself. The file exists now
+        # so the repository can rebuild what is deployed; the reclaim code that
+        # would write the column does not exist in this tree at all.
+        "019_take_audio_reclaim.sql",
+    }
+    missing = [name for name in missing if name not in AHEAD_OF_THE_CODE]
+
     assert missing == [], (
         f"{missing} add columns with no entry in REQUIRED_COLUMNS — a "
         f"deployment missing them would 500 while /v1/ready reported ready"
@@ -393,11 +417,30 @@ def test_migrations_written_under_the_rule_are_safe_to_run_again() -> None:
     `IF NOT EXISTS` form for it. The only safe spelling is to drop it first,
     which 015 does, and a reader copying the surrounding style would not know
     that from the other statements.
+
+    **Comments are stripped before counting, and were not.** These scans read
+    text, so a header that quotes the SQL it is replacing counted as that SQL:
+    021 explains itself by reproducing the policy from 002 that it revokes, and
+    that comment alone failed this test with `1x CREATE POLICY`. The error runs
+    the other way too, and worse — a genuinely unguarded `CREATE POLICY` was
+    masked by writing `-- IF NOT EXISTS (` anywhere in the file, because the
+    guard count came from the same unfiltered text. A migration that explains
+    what it changes by quoting it is a migration worth encouraging.
     """
     import re
     from pathlib import Path
 
     migrations = Path(__file__).resolve().parents[1] / "migrations"
+
+    def statements(text: str) -> str:
+        """The file with its `--` line comments removed.
+
+        Line comments only. A `--` inside a string literal would be stripped
+        too, which would *under*-count and so cannot turn a guarded statement
+        into a failure; no migration has one today, and the scan is a floor
+        rather than a parser.
+        """
+        return re.sub(r"--[^\n]*", "", text)
 
     #: Statement, and the spelling that makes re-running it a no-op.
     GUARDED = (
@@ -412,7 +455,7 @@ def test_migrations_written_under_the_rule_are_safe_to_run_again() -> None:
         number = path.name.split("_", 1)[0]
         if not number.isdigit() or int(number) < FIRST_IDEMPOTENT_MIGRATION:
             continue
-        sql = path.read_text()
+        sql = statements(path.read_text())
         for statement, guard in GUARDED:
             bare = len(re.findall(statement, sql, re.IGNORECASE))
             safe = len(re.findall(guard, sql, re.IGNORECASE))

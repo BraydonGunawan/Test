@@ -17,6 +17,9 @@ from uuid import UUID, uuid4
 os.environ.setdefault("SUPABASE_URL", "https://test.supabase.invalid")
 os.environ.setdefault("SUPABASE_KEY", "test-anon-key")
 os.environ.setdefault("SUPABASE_SERVICE_ROLE_KEY", "test-service-role-key")
+# Entering the app's lifespan would otherwise analyse a synthetic take on a
+# thread behind whatever the test is doing. `test_warmup.py` turns it on.
+os.environ.setdefault("ANALYSIS_WARMUP", "0")
 
 import jwt  # noqa: E402  (env vars must land before app imports)
 import pytest  # noqa: E402
@@ -80,6 +83,7 @@ def make_token() -> Callable[..., str]:
         payload: dict = {
             "sub": str(sub) if sub is not None else str(uuid4()),
             "aud": aud,
+            "iss": "https://test.supabase.invalid/auth/v1",
             "iat": int(now.timestamp()),
             "exp": int(exp.timestamp()),
             "email": email,

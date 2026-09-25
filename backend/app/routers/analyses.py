@@ -9,6 +9,7 @@ is sent — so the request stays well under the 500ms DoD.
 
 from __future__ import annotations
 
+import logging
 from typing import Any
 from urllib.parse import urlparse
 from uuid import UUID
@@ -35,10 +36,46 @@ from app.models.analysis import (
     Instrument,
     MetronomeMode,
 )
+from app.models.assignment import AssignmentStatus
 from app.routers.upload import AUDIO_BUCKET
 from app.workers.dispatch import start_analysis
 
 router = APIRouter(prefix="/analyses", tags=["analyses"])
+
+logger = logging.getLogger("intempo.analysis")
+
+
+class CaptureReport(BaseModel):
+    """What the phone's microphone applied to a take, as the device reported it.
+
+    The app asks for raw audio — auto-gain, noise suppression and echo
+    cancellation all off, because each one moves an attack and attacks are
+    what this service measures. Until this existed nothing checked whether the
+    device honoured that, so a take captured through voice processing and one
+    captured raw were indistinguishable after the fact. Every real take so far
+    reads far more attacks than its page writes, and processing is one of the
+    causes that could not be ruled in or out.
+
+    **Diagnostic only.** Nothing in the pipeline reads it, and it must never
+    be the reason a take is refused: fields are all optional, unknown ones are
+    ignored so a newer client is not turned away, and the insert below drops it
+    rather than fail on a deployment without the column.
+
+    ``None`` on a flag is "the device did not say", which is not "off".
+    """
+
+    model_config = ConfigDict(extra="ignore")
+
+    auto_gain_control: bool | None = None
+    noise_suppression: bool | None = None
+    echo_cancellation: bool | None = None
+    #: What the microphone track ran at — not necessarily the file's rate,
+    #: which is the audio graph's.
+    sample_rate: float | None = Field(default=None, gt=0)
+    channel_count: int | None = Field(default=None, ge=1)
+    #: The raw request was refused and the browser's defaults were taken,
+    #: which ordinarily means its voice processing is on.
+    fell_back: bool = False
 
 
 class CreateAnalysisRequest(BaseModel):
@@ -78,6 +115,23 @@ class CreateAnalysisRequest(BaseModel):
     #: and report `alignment_failed` — "check you're on the right piece" — for
     #: a take of exactly the right piece.
     from_measure: int | None = Field(default=None, ge=1)
+    #: The teacher-tier assignment this take answers, if any.
+    #:
+    #: **The column and its index have existed since `001` and nothing ever
+    #: wrote them**, so `002`'s `"teacher reads assignment analyses"` policy —
+    #: the only route by which a teacher sees a student's take at all — matched
+    #: no row. This field is what makes the weekly loop visible from the
+    #: teacher's side.
+    #:
+    #: Null for every take a musician records for themselves, which is every
+    #: take so far. Validated at enqueue against the assignment's student, its
+    #: piece and its status; migration 023 holds the same three rules in the
+    #: database, because this router is where they belong and also where a
+    #: wrong `.eq()` lives.
+    assignment_id: UUID | None = None
+    #: What the microphone applied to this take. Absent from an older client,
+    #: from a picked file, and from the native recorder, which cannot ask.
+    capture: CaptureReport | None = None
 
     @model_validator(mode="after")
     def _one_audio_reference(self) -> "CreateAnalysisRequest":
@@ -107,9 +161,23 @@ class AnalysisResponse(BaseModel):
     #: deployment whose `analyses` table predates the column.
     skip_long_rests: bool | None = None
     from_measure: int | None = None
+    #: The assignment this take answers, or null for a take the musician
+    #: recorded for themselves. Added to this model rather than only to the
+    #: row, because a client that cannot tell an assigned take from a personal
+    #: one cannot show the difference — and `_WITHOUT_RESULT` is derived from
+    #: these fields, so the light projection picks it up with no second edit.
+    assignment_id: UUID | None = None
     result_json: dict[str, Any] | None = None
     failure_reason: str | None = None
     alignment_quality: float | None = None
+    #: Which leg of the pipeline an in-flight run has reached, or null.
+    #:
+    #: Advisory, and the client must treat it that way: `status` says whether
+    #: an analysis is finished and this says nothing about that. Null on a row
+    #: written before the runner started, on a deployment whose table predates
+    #: the column, and on every finished row. An unrecognised value is a
+    #: pipeline this client is older than, not an error.
+    stage: str | None = None
     created_at: str
     updated_at: str
     finished_at: str | None = None
@@ -154,7 +222,9 @@ def _assert_score_owned(client, score_id: UUID, user_id: UUID) -> dict[str, Any]
     )
     rows = res.data or []
     if not rows:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="score not found")
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="score not found"
+        )
     return rows[0]
 
 
@@ -183,6 +253,48 @@ def _assert_measure_in_score(row: dict[str, Any], from_measure: int | None) -> N
         )
 
 
+def _assert_assignment_open_for(
+    client: Any, assignment_id: UUID, user_id: UUID, score_id: UUID
+) -> None:
+    """Refuse an assignment that is not this musician's, not this piece, or put away.
+
+    The same three rules migration 023 enforces in the database, checked here
+    because this is where the actor is known and where a refusal can say which
+    of the three it was. The trigger cannot: it sees a service-role connection
+    and `auth.uid()` is NULL on it, so its messages name the rule rather than
+    the caller. Neither is redundant — 023's header gives the argument.
+
+    **A 404 for both "no such assignment" and "not yours".** Distinguishing
+    them would let anyone with an id confirm that an assignment exists in a
+    studio they are not in, which is the kind of answer an enumeration wants.
+    `_assert_score_owned` is written the same way and for the same reason.
+    """
+    res = (
+        client.table("assignments")
+        .select("id, score_id, status")
+        .eq("id", str(assignment_id))
+        .eq("student_user_id", str(user_id))
+        .limit(1)
+        .execute()
+    )
+    rows = res.data or []
+    if not rows:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="assignment not found"
+        )
+    row = rows[0]
+    if str(row.get("score_id")) != str(score_id):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="that assignment is for a different piece",
+        )
+    if row.get("status") == AssignmentStatus.archived.value:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="that assignment has been archived",
+        )
+
+
 #: Every column `AnalysisResponse` reads **except** `result_json`.
 #:
 #: **Derived from the model rather than typed out**, because a projection that
@@ -195,6 +307,28 @@ def _assert_measure_in_score(row: dict[str, Any], from_measure: int | None) -> N
 _WITHOUT_RESULT = ", ".join(
     name for name in AnalysisResponse.model_fields if name != "result_json"
 )
+
+
+def _insert_analysis(client: Any, payload: dict[str, Any]) -> Any:
+    """Insert the row, dropping the capture report if the table cannot hold it.
+
+    **A diagnostic must not cost a take.** Migration 026 is applied by hand
+    like every other, so there is a window in which the API sends a key the
+    table does not have. `from_measure` refuses the take in that window
+    because judging it from bar 1 would be wrong; losing a capture report
+    changes no verdict, so the take goes in without it and the gap is logged.
+    """
+    try:
+        return client.table("analyses").insert(payload).execute()
+    except Exception as exc:  # noqa: BLE001 — re-raised unless it is the one key
+        if "capture" not in payload or "capture" not in str(exc):
+            raise
+        logger.warning(
+            "analyses.capture is missing (migration 026); storing the take "
+            "without its capture report"
+        )
+        without = {key: value for key, value in payload.items() if key != "capture"}
+        return client.table("analyses").insert(without).execute()
 
 
 def _row_to_response(row: dict[str, Any]) -> AnalysisResponse:
@@ -214,9 +348,11 @@ def _row_to_response(row: dict[str, Any]) -> AnalysisResponse:
         # to explain why a take was judged against the whole page.
         skip_long_rests=row.get("skip_long_rests"),
         from_measure=row.get("from_measure"),
+        assignment_id=row.get("assignment_id"),
         result_json=row.get("result_json"),
         failure_reason=row.get("failure_reason"),
         alignment_quality=row.get("alignment_quality"),
+        stage=row.get("stage"),
         created_at=row["created_at"],
         updated_at=row["updated_at"],
         finished_at=row.get("finished_at"),
@@ -248,7 +384,9 @@ def _assert_within_quota(client: Any, user_id: UUID) -> None:
     )
 
 
-@router.post("", response_model=CreateAnalysisResponse, status_code=status.HTTP_202_ACCEPTED)
+@router.post(
+    "", response_model=CreateAnalysisResponse, status_code=status.HTTP_202_ACCEPTED
+)
 def create_analysis(
     body: CreateAnalysisRequest,
     user_id: UUID = Depends(current_user_id_provisioned),
@@ -267,6 +405,8 @@ def create_analysis(
         ) from exc
     score_row = _assert_score_owned(client, body.score_id, user_id)
     _assert_measure_in_score(score_row, body.from_measure)
+    if body.assignment_id is not None:
+        _assert_assignment_open_for(client, body.assignment_id, user_id, body.score_id)
 
     # One uploaded object is one take. If the POST response was lost, the
     # recording screen retries with the same key; return the existing row
@@ -281,9 +421,40 @@ def create_analysis(
         .execute()
     ).data or []
     if existing:
+        row = existing[0]
+        # **The retry path had to learn about the assignment, and this is the
+        # defect that reading it found.** One uploaded object is one take, so a
+        # POST whose response was lost comes back with the same `audio_key` and
+        # is answered from the row already written. That answer predates
+        # `assignment_id`: a first attempt that reached the server without one
+        # and a retry that carries one would return the untouched row, leaving
+        # the take unattached — and `002`'s teacher read policy then matches
+        # nothing, which is the whole failure this field exists to end. Silent,
+        # and only on the retry, so a person would see it as "some takes reach
+        # my teacher and some do not".
+        held = row.get("assignment_id")
+        if body.assignment_id is not None and held is None:
+            updated = (
+                client.table("analyses")
+                .update({"assignment_id": str(body.assignment_id)})
+                .eq("id", row["id"])
+                .execute()
+            ).data or []
+            if updated:
+                row = updated[0]
+        elif body.assignment_id is not None and str(held) != str(body.assignment_id):
+            # The same recording answering two assignments is not a retry, and
+            # quietly returning the first attachment would hide it. Neither is
+            # it the client's to resolve by guessing, so it is named.
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="that recording is already submitted to another assignment",
+            )
+        # A request with no assignment never clears one the row already holds:
+        # an older client retrying must not detach a take from its assignment.
         return CreateAnalysisResponse(
-            analysis_id=existing[0]["id"],
-            status=existing[0]["status"],
+            analysis_id=row["id"],
+            status=row["status"],
         )
 
     # Only a genuinely new take spends quota. A retry of a row already written
@@ -311,8 +482,16 @@ def create_analysis(
         insert_payload["skip_long_rests"] = True
     if body.from_measure is not None:
         insert_payload["from_measure"] = body.from_measure
+    # Written only when there is one, like the two keys above. The column has
+    # existed since `001`, so unlike them this carries no half-applied-schema
+    # risk; the shape is kept because a payload that names only what was asked
+    # for is the one this file already reasons in.
+    if body.assignment_id is not None:
+        insert_payload["assignment_id"] = str(body.assignment_id)
+    if body.capture is not None:
+        insert_payload["capture"] = body.capture.model_dump()
     try:
-        inserted = client.table("analyses").insert(insert_payload).execute()
+        inserted = _insert_analysis(client, insert_payload)
     except Exception as exc:  # noqa: BLE001 — see below for the one case kept
         # **A deployment that has not run migration 015 must refuse the bar,
         # not the take, and must say so in words a musician can act on.** The
@@ -406,7 +585,9 @@ def list_analyses(
     if status_filter is not None:
         query = query.eq("status", status_filter)
 
-    res = query.order("created_at", desc=True).range(offset, offset + limit - 1).execute()
+    res = (
+        query.order("created_at", desc=True).range(offset, offset + limit - 1).execute()
+    )
     return [_row_to_response(row) for row in (res.data or [])]
 
 
@@ -426,7 +607,9 @@ def get_analysis(
     )
     rows = res.data or []
     if not rows:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="analysis not found")
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="analysis not found"
+        )
     return _row_to_response(rows[0])
 
 
@@ -450,7 +633,7 @@ def get_analysis_recording(
     client = require_service_client()
     rows = (
         client.table("analyses")
-        .select("audio_url, playback_key")
+        .select("audio_url, playback_key, audio_reclaimed_at")
         .eq("id", str(analysis_id))
         .eq("user_id", str(user_id))
         .limit(1)
@@ -466,6 +649,20 @@ def get_analysis_recording(
     # is not a degraded path — it is the only path those rows ever had.
     row = rows[0] if rows else {}
     reference = row.get("playback_key") or row.get("audio_url")
+    # **A reclaimed take has an `audio_url` and no object behind it.** The
+    # column keeps naming the upload the row was created from (018 says why),
+    # so falling through here would sign a key that is gone — and
+    # `create_signed_url` failing is an `AudioStorageError`, which this reports
+    # as 503 *temporarily* unavailable. It is not temporary; the WAV was
+    # deleted on purpose a day after the take failed
+    # (`take_archive.sweep_unjudged_takes`). 404 is the answer 018 already
+    # names for a take whose audio is gone, and `TakePlayback` reads an error
+    # as "unavailable" and stops drawing a player.
+    if row.get("audio_reclaimed_at") and not row.get("playback_key"):
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="recording not found",
+        )
     if not reference:
         # One answer for an unknown take, somebody else's take, and an old row
         # whose audio is absent. Do not reveal which IDs belong to whom.

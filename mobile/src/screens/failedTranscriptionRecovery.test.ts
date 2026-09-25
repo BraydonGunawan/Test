@@ -5,9 +5,8 @@ import scoreScreen from './pieceScore/PieceScoreScreen.tsx?raw';
 
 describe('failed transcription recovery', () => {
   it('keeps a camera retake attached to the failed piece', () => {
-    expect(scoreScreen).toMatch(/const pieceId = piece\.id;/);
     expect(scoreScreen).toMatch(
-      /captureSession\.reset\(\{\s*attachToPieceId: pieceId\s*\}\)/,
+      /navigate\('Scanner',\s*\{ attachToPieceId: piece\.id \}\)/,
     );
   });
 
@@ -18,13 +17,13 @@ describe('failed transcription recovery', () => {
   });
 
   it('offers both ways to replace an unreadable photograph', () => {
-    expect(scoreScreen).toContain('Take new photographs instead');
-    expect(scoreScreen).toContain('Choose different images');
+    expect(scoreScreen).toContain('Retake photos');
+    expect(scoreScreen).toContain('Choose other photos');
   });
 
   it('does not promise practice features before the piece has notes', () => {
     expect(manualPiece).toContain(
-      'Photograph the music to listen, record, and get',
+      'Photograph the music to listen, record, and get timing',
     );
     expect(manualPiece).not.toContain('your practice history');
   });

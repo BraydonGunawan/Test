@@ -7,7 +7,17 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app.config import settings
 from app.logging_config import configure_logging
-from app.routers import analyses, calibration, corrections, health, me, scores, upload
+from app.routers import (
+    analyses,
+    assignments,
+    calibration,
+    corrections,
+    health,
+    me,
+    scores,
+    studios,
+    upload,
+)
 from app.workers.analysis_runner import (
     SWEEP_INTERVAL_SECONDS,
     sweep_once,
@@ -16,6 +26,9 @@ from app.workers.analysis_runner import (
 from app.services.ocr.pipeline import _default_chain, unknown_provider_names
 from app.services import pending_uploads
 from app.services import reading_rate
+from app.services import score_archive
+from app.services import take_archive
+from app.workers import dispatch, warmup
 from app.workers.transcription_runner import sweep_stuck_transcriptions
 
 log = logging.getLogger("intempo")
@@ -47,6 +60,23 @@ async def _sweep_periodically() -> None:
         # an abandoned photograph is ever removed. See
         # `services/pending_uploads` for the invariant it maintains.
         await asyncio.to_thread(pending_uploads.sweep_unclaimed)
+        # And the recordings of takes that ended without a verdict, which that
+        # sweep cannot see: `POST /v1/analyses` claims the object as it writes
+        # the row, so a take that then fails is claimed by a row finished with
+        # it and swept by nothing. The one path that deletes a WAV runs only
+        # after a verdict is written. See `services/take_archive`.
+        await asyncio.to_thread(take_archive.sweep_unjudged_takes)
+        # And the originals of takes that *were* judged, an hour after the
+        # verdict rather than at it: a link to the WAV handed out just before
+        # the Opus was recorded has to keep playing until it expires.
+        await asyncio.to_thread(take_archive.sweep_judged_originals)
+        # And the scans the reader could not read, which that sweep cannot see
+        # either: `POST /v1/scores` claims the photograph as it writes the row,
+        # so a reading that fails leaves a titled piece with no notation and a
+        # page nothing will ever remove. The shelf offers *try again* and
+        # *discard* on the tile; this is for the ones nobody goes back to. See
+        # `services/score_archive`.
+        await asyncio.to_thread(score_archive.sweep_unreadable_scans)
         # And the rate-limiter's memory of accounts that have stopped scanning.
         #
         # **This is the only caller, and for eleven days there was none.**
@@ -118,6 +148,13 @@ async def lifespan(_app: FastAPI):
         sweep_stuck_transcriptions()
     except Exception:  # noqa: BLE001 — never let recovery block startup
         log.exception("stuck-transcription sweep failed on startup")
+
+    # The first take in a fresh process used to wait two minutes on numba
+    # compiling librosa. The image carries that compiled code now (see the
+    # Dockerfile); this reads it back while the musician is still opening the
+    # app rather than after they press stop. Only where takes actually run.
+    if settings.ANALYSIS_WARMUP and dispatch.ANALYSIS_RUNTIME == "inprocess":
+        warmup.warm_in_background()
 
     sweeper = asyncio.create_task(_sweep_periodically())
     try:
@@ -206,6 +243,13 @@ app.include_router(analyses.router, prefix="/v1")
 # /analyses/{id}/corrections routes don't shadow /analyses/{id}.
 app.include_router(corrections.router, prefix="/v1")
 app.include_router(calibration.router, prefix="/v1")
+# No prefix collision with anything above: `/assignments` is its own root. The
+# teacher tier's way in — see the module docstring for what already existed.
+app.include_router(assignments.router, prefix="/v1")
+# How a teacher comes to have a studio at all. Registered after assignments
+# because it is the thing that makes those endpoints reachable — see its
+# docstring.
+app.include_router(studios.router, prefix="/v1")
 
 
 @app.get("/")

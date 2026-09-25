@@ -12,7 +12,7 @@ import {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { X } from '../icons';
 
-import { BORDER_WIDTH, colors, EASE_OUT, motion, radii, spacing, SPRING } from '../../design';
+import { colors, EASE_OUT, motion, radii, spacing, SPRING } from '../../design';
 import {
   dragOffset,
   isDragGesture,
@@ -21,6 +21,7 @@ import {
   velocityFrom,
   type DragSample,
 } from '../../lib/motion/sheetDrag';
+import { settleVelocity } from '../../lib/motion/springHandoff';
 import { useReducedMotion } from '../../lib/useReducedMotion';
 import { IconButton } from '../primitives/IconButton';
 import { Text } from '../primitives/Text';
@@ -46,34 +47,15 @@ export interface BottomSheetProps {
    */
   expand?: boolean;
   /**
-   * Skip the header's own close button.
+   * Draw the ✕. On by default, because the scrim is deliberately not a
+   * keyboard or screen-reader target (see the backdrop below), which makes the
+   * ✕ the accessible way out.
    *
-   * For content that draws its own way out — the inline camera has an X of
-   * its own, in the reference this was built to match, and a second one in
-   * the corner is a second exit for the same gesture: one dismisses the
-   * camera back to the menu, the other would dismiss the whole sheet, and
-   * nothing on screen says which is which.
+   * Off only for a sheet whose own last row already closes it — the redesign's
+   * "Start from" ends on "Choose on the score", which does exactly that — so
+   * the sheet is not drawn with two ways to do one thing.
    */
-  hideCloseButton?: boolean;
-  /**
-   * Let the drag gesture reach the body, not just the handle strip.
-   *
-   * `expand` sheets normally confine dragging to the handle so a scrollable
-   * body underneath doesn't fight it for the same touch. The camera has
-   * nothing to scroll and, under `expand`, is most of the screen — leaving
-   * only the handle draggable would leave a sliver at the very top as the
-   * one place a gesture the whole sheet promises actually works.
-   */
-  dragWholeBody?: boolean;
-  /**
-   * The sheet's ground.
-   *
-   * `surface` is the default and every other sheet's card colour. `page` sits
-   * on the app's darker page background instead — for a sheet whose content is
-   * itself paged, engraved music, where a lighter card tone reads as a
-   * separate slab behind the staff rather than as the page it is printed on.
-   */
-  tone?: 'surface' | 'page';
+  showClose?: boolean;
   children: ReactNode;
 }
 
@@ -92,9 +74,7 @@ export function BottomSheet({
   onClose,
   title,
   expand = false,
-  hideCloseButton = false,
-  dragWholeBody = false,
-  tone = 'surface',
+  showClose = true,
   children,
 }: BottomSheetProps) {
   const insets = useSafeAreaInsets();
@@ -205,22 +185,47 @@ export function BottomSheet({
           const height = heightRef.current;
           const vy = velocityFrom(samplesRef.current);
           samplesRef.current = [];
+          const from = dragOffset(gesture.dy);
           if (shouldDismiss({ dy: gesture.dy, vy, height })) {
+            const to = height || ESTIMATED_HEIGHT;
             // Carry the sheet the rest of the way, then hand over. Snapping
             // back to closed would throw away the continuity the drag just
             // established.
-            Animated.timing(drag, {
-              toValue: height || ESTIMATED_HEIGHT,
-              duration: reduceMotion ? 0 : motion.fast,
-              easing: EASE_OUT,
+            //
+            // **A spring rather than the fixed-duration timing this used to
+            // be.** A duration cannot know how hard the sheet was thrown, so a
+            // hard flick and a slow shove took the same 200ms and the moment
+            // the finger lifted the sheet stopped being thrown and started
+            // being played back. The spring takes the release velocity and
+            // continues at exactly the speed the finger left it at.
+            if (reduceMotion) {
+              drag.setValue(to);
+              onClose();
+              return;
+            }
+            Animated.spring(drag, {
+              toValue: to,
               useNativeDriver: Platform.OS !== 'web',
-            }).start(() => onClose());
+              ...SPRING,
+              velocity: settleVelocity(vy, { from, to }),
+              // It is leaving. Letting it overshoot past the bottom edge costs
+              // nothing visible, where clamping makes a fast flick decelerate
+              // into the edge it is supposed to be flying through.
+              overshootClamping: false,
+            }).start(({ finished }) => {
+              // A spring that was interrupted — by the sheet being closed
+              // another way, or unmounted — must not also fire `onClose`.
+              if (finished) {
+                onClose();
+              }
+            });
             return;
           }
           Animated.spring(drag, {
             toValue: 0,
             useNativeDriver: Platform.OS !== 'web',
             ...SPRING,
+            velocity: settleVelocity(vy, { from, to: 0 }),
           }).start();
         },
         // A system gesture or an incoming call takes the touch away mid-drag;
@@ -282,7 +287,6 @@ export function BottomSheet({
           onLayout={handleLayout}
           style={[
             styles.sheet,
-            tone === 'page' && styles.sheetPage,
             expand && [styles.expanded, { marginTop: insets.top + spacing.xl }],
             { paddingBottom: insets.bottom + spacing.lg },
             {
@@ -300,16 +304,16 @@ export function BottomSheet({
           <View {...pan.panHandlers}>
             <View style={styles.handle} />
 
-            {title || !hideCloseButton ? (
+            {title || showClose ? (
               <View style={styles.header}>
                 {title ? (
-                  <Text variant="pieceTitle" style={styles.title}>
+                  <Text variant="sheetTitle" style={styles.title}>
                     {title}
                   </Text>
                 ) : null}
-                {hideCloseButton ? null : (
+                {showClose ? (
                   <IconButton icon={X} label="Close" onPress={onClose} />
-                )}
+                ) : null}
               </View>
             ) : null}
           </View>
@@ -321,12 +325,7 @@ export function BottomSheet({
             Short sheets have nothing to scroll, so all of them drags.
           */}
           {expand ? (
-            <View
-              style={styles.body}
-              {...(dragWholeBody ? pan.panHandlers : null)}
-            >
-              {children}
-            </View>
+            <View style={styles.body}>{children}</View>
           ) : (
             <View {...pan.panHandlers}>{children}</View>
           )}
@@ -349,17 +348,17 @@ const styles = StyleSheet.create({
     left: 0,
     backgroundColor: colors.scrim,
   },
+  /*
+    **The redesign's sheet** (2026-09-23): the page's own ivory rather than a
+    white card, the larger `sheet` curve, and no top rule — over the scrim the
+    ground change is the edge.
+  */
   sheet: {
-    backgroundColor: colors.surface,
-    borderTopLeftRadius: radii.lg,
-    borderTopRightRadius: radii.lg,
-    borderTopWidth: BORDER_WIDTH,
-    borderTopColor: colors.border,
-    paddingTop: spacing.md,
-    paddingHorizontal: spacing.xl,
-  },
-  sheetPage: {
     backgroundColor: colors.bg,
+    borderTopLeftRadius: radii.sheet,
+    borderTopRightRadius: radii.sheet,
+    paddingTop: 10,
+    paddingHorizontal: spacing['2xl'],
   },
   expanded: {
     // Fills the container, which is the screen. The margin above it is the
@@ -375,15 +374,17 @@ const styles = StyleSheet.create({
     width: 36,
     height: 4,
     borderRadius: radii.pill,
-    backgroundColor: colors.border,
+    // `borderStrong`: on ivory, `border` all but vanishes, and a handle nobody
+    // can see is not an affordance.
+    backgroundColor: colors.borderStrong,
   },
   header: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'flex-end',
     gap: spacing.md,
-    marginTop: spacing.md,
-    marginBottom: spacing.xs,
+    marginTop: spacing.lg,
+    marginBottom: spacing.sm,
   },
   title: {
     flex: 1,

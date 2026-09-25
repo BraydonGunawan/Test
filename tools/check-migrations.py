@@ -4,17 +4,19 @@
 **Nothing has ever checked that these files run.** They are applied by hand to
 a Supabase project, one at a time, and the only evidence any of them works is
 that somebody watched it. CLAUDE.md records what that costs: 013, 014 and 015
-sat unapplied for weeks while a defect they fix looked parked, and the project
-named `intempo` is *still* four behind `intempo-dev` — so the day it is
+sat unapplied for weeks while a defect they fix looked parked, and the
+**paused** project is *still* four behind the live one — so the day it is
 unpaused, four migrations run in a row against production with nobody having
-seen them run in sequence anywhere.
+seen them run in sequence anywhere. (Both are named in `LOCAL_NOTES.md`, which
+is not in the repository; `list_projects` distinguishes them by status.)
 
 This runs them in sequence. It is the cheapest possible version of that day.
 
 **What it proves:** the set applies in filename order on an empty database,
 no file references a table or column an earlier one has not created, the SQL
-parses, and every file that claims to be idempotent survives being applied
-twice.
+parses, every file that claims to be idempotent survives being applied twice,
+and every behavioural assertion under `migrations/checks/` holds against the
+finished schema — see `_checks()` for why that stage exists at all.
 
 **What it cannot prove:** anything about Supabase's own semantics. `auth` and
 `storage` are stubbed by `tools/supabase_stubs.sql` in the shape these files
@@ -41,6 +43,7 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
 MIGRATIONS = REPO / "backend" / "app" / "migrations"
+CHECKS = MIGRATIONS / "checks"
 STUBS = REPO / "tools" / "supabase_stubs.sql"
 
 #: `013_training_corrections.sql` → (13, path). Anything not numbered this way
@@ -78,6 +81,36 @@ def _claims_idempotent() -> list[Path]:
     return [path for number, path in _migrations() if number >= FIRST_IDEMPOTENT_MIGRATION]
 
 
+def _checks() -> list[Path]:
+    """Behavioural assertions to run once the whole set has applied.
+
+    A migration whose effect is not visible in its own text may ship a file of
+    the same name under `migrations/checks/`. It is plain SQL — `DO $$ ...
+    RAISE EXCEPTION ... $$` — so `ON_ERROR_STOP` makes a failed assertion a
+    failed gate, and it never runs against a project.
+
+    **This exists because 021 is the first migration that installs behaviour.**
+    Everything before it adds a column, a table or a policy, and the static
+    readers cover those: `test_readiness.py` reads the spelling,
+    `test_rls_invariants.py` reads the policies. Neither can say whether a
+    trigger rejects `archived -> assigned`, and `readiness.py` cannot either —
+    it probes columns and tables over REST, and a trigger is neither. Running
+    the SQL is the only thing that knows, and this is the one place with a
+    database to run it against.
+
+    Derived from the directory rather than listed, for the reason
+    `_claims_idempotent` gives about its own set: a hand-maintained list is
+    enforced for the files that happened to exist when somebody wrote it.
+
+    Run after **every** migration rather than after its own, because an
+    assertion about the finished schema is the useful kind — a later migration
+    that revokes the wrong grant or drops the trigger should fail here too.
+    """
+    if not CHECKS.is_dir():
+        return []
+    return sorted(CHECKS.glob("*.sql"))
+
+
 def _migrations() -> list[tuple[int, Path]]:
     found = []
     for path in sorted(MIGRATIONS.glob("*.sql")):
@@ -97,6 +130,43 @@ def _apply(dsn: str, path: Path, label: str) -> tuple[bool, str]:
     if result.returncode == 0:
         return True, ""
     return False, f"{label}\n{result.stderr.strip()}"
+
+
+def _simulate_client_grants(dsn: str) -> tuple[bool, str]:
+    """Recreate the permissive grants a live Supabase project may carry."""
+    sql = (
+        "GRANT UPDATE ON public.users, public.assignments TO authenticated; "
+        "GRANT UPDATE (tier, email) ON public.users TO anon; "
+        "GRANT UPDATE (status, teacher_user_id) ON public.assignments TO anon;"
+    )
+    result = subprocess.run(
+        ["psql", dsn, "-v", "ON_ERROR_STOP=1", "-q", "-c", sql],
+        capture_output=True,
+        text=True,
+    )
+    return result.returncode == 0, result.stderr.strip()
+
+
+def _verify_client_grants_closed(dsn: str) -> tuple[bool, str]:
+    """Ask migration 021's own deployment probe after the hostile grants."""
+    result = subprocess.run(
+        [
+            "psql",
+            dsn,
+            "-v",
+            "ON_ERROR_STOP=1",
+            "-qAt",
+            "-c",
+            "SELECT public.client_write_grants_closed();",
+        ],
+        capture_output=True,
+        text=True,
+    )
+    closed = result.returncode == 0 and result.stdout.strip() == "t"
+    detail = result.stderr.strip() or (
+        "client_write_grants_closed() returned " + repr(result.stdout.strip())
+    )
+    return closed, detail
 
 
 def main() -> int:
@@ -128,12 +198,23 @@ def main() -> int:
         return 1
     print("  ok    supabase stubs (auth, storage)")
 
-    for _, path in migrations:
+    for number, path in migrations:
+        if number == 21:
+            ok, message = _simulate_client_grants(args.dsn)
+            if not ok:
+                print(f"\nFAIL  simulated client grants\n{message}", file=sys.stderr)
+                return 1
         ok, message = _apply(args.dsn, path, path.name)
         if not ok:
             print(f"\nFAIL  {message}", file=sys.stderr)
             return 1
         print(f"  ok    {path.name}")
+        if number == 21:
+            ok, message = _verify_client_grants_closed(args.dsn)
+            if not ok:
+                print(f"\nFAIL  client grant probe\n{message}", file=sys.stderr)
+                return 1
+            print("  ok    client write grants closed, table and column level")
 
     for path in _claims_idempotent():
         ok, message = _apply(args.dsn, path, f"{path.name} (second time)")
@@ -147,6 +228,21 @@ def main() -> int:
             )
             return 1
         print(f"  ok    {path.name} applied twice, as it says it can be")
+
+    checks = _checks()
+    if not checks:
+        print("\nnote: no behavioural checks under migrations/checks/")
+    for path in checks:
+        ok, message = _apply(args.dsn, path, f"checks/{path.name}")
+        if not ok:
+            print(
+                f"\n\nFAIL  {message}\n\nThat is a behavioural assertion about "
+                "the finished schema, not a syntax error. The migration applied; "
+                "what it installed does not do what its header says.",
+                file=sys.stderr,
+            )
+            return 1
+        print(f"  ok    checks/{path.name}")
 
     if duplicates:
         print(f"\nFAIL  two migrations share a number: {duplicates}", file=sys.stderr)

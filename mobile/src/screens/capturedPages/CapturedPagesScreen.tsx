@@ -1,15 +1,15 @@
 import { useNavigation } from '@react-navigation/native';
 import { Camera, Images, Layers, Plus } from '../../components/icons';
 import { useGoBack } from '../../navigation/useGoBack';
-import { useEffect, useState } from 'react';
-import { StyleSheet } from 'react-native';
+import { useState } from 'react';
+import { StyleSheet, View } from 'react-native';
 
 import { BottomSheet } from '../../components/overlays/BottomSheet';
 import { ConfirmDialog } from '../../components/overlays/ConfirmDialog';
 import { SheetOptionRow } from '../../components/overlays/SheetOptionRow';
-import { InlineCameraCapture } from '../../components/pieces/InlineCameraCapture';
 import {
   EmptyState,
+  BackLink,
   PageHeader,
   PrimaryButton,
   ScreenContainer,
@@ -25,7 +25,7 @@ import { spacing } from '../../design';
 import type { RootNavigation } from '../../navigation/types';
 import { DraggablePageList } from './DraggablePageList';
 import { PagePreview } from './PagePreview';
-import { pageCountLabel } from '../../lib/format';
+import { doubtfulCount, queueSummary } from '../../lib/scan/pageQueue';
 
 /**
  * Review of the pages just captured, before transcription.
@@ -43,11 +43,6 @@ export function CapturedPagesScreen() {
   // A captured page can't be recovered — the photo is gone with it — and the
   // bin sits a thumb's width from the drag handle.
   const [addSheet, setAddSheet] = useState(false);
-  // Which half of the "add page" sheet is showing — its menu, or the camera
-  // in place of it. Mirrors `AddPieceSheet`'s own `mode`, for the reason
-  // `renderAddPageSheet` below explains: adding page two should not feel
-  // like a different feature from taking page one.
-  const [sheetMode, setSheetMode] = useState<'menu' | 'camera'>('menu');
   const [pendingDelete, setPendingDelete] = useState<string | null>(null);
   // Remembered when the dialog opens rather than derived from `pendingDelete`,
   // and deliberately *not* cleared with it. `ConfirmDialog` is a fading modal
@@ -65,14 +60,6 @@ export function CapturedPagesScreen() {
     setPendingDelete(id);
   }
 
-  // Closed sheets reopen on the menu, not wherever they were left — same
-  // reasoning as `AddPieceSheet`'s identical effect.
-  useEffect(() => {
-    if (!addSheet) {
-      setSheetMode('menu');
-    }
-  }, [addSheet]);
-
   // Whether the viewfinder is underneath us.
   //
   // It is on the scan route and it is not on the import route, where
@@ -83,25 +70,31 @@ export function CapturedPagesScreen() {
   // start a new one.
   const atPageLimit = pages.length >= MAX_SCAN_PAGES;
 
+  const scannerBelow =
+    navigation.getState()?.routes.some((route) => route.name === 'Scanner') ?? false;
+
   /**
    * **"Add page" used to mean the viewfinder, and only the viewfinder.**
    *
    * Reported as *"why can't I upload the 2nd page as an image?"* — and the
-   * answer was that this sheet's camera option navigated to `Scanner` with no
-   * other route out. The library was reachable only from the action that
-   * *began* a scan, because `importAll` resets, so coming back to add page
-   * two from the photo roll threw page one away.
+   * answer was that this function navigated to `Scanner` with no other route
+   * out. The library was reachable only from the action that *began* a scan,
+   * because `importAll` resets, so coming back to add page two from the photo
+   * roll threw page one away. A photograph already on the phone could join a
+   * scan in the first action or not at all.
    *
-   * Both are offered now, and the camera option no longer leaves this screen
-   * either — it opens the same `InlineCameraCapture` page one was taken with,
-   * for the same reason `AddPieceSheet` does: adding page two should not
-   * feel like a different feature from taking page one. `addFromLibrary`
-   * still navigates, because the photo library has no in-place equivalent
-   * here the way the camera does.
+   * Both are offered now. `adding` is what stops either of them resetting the
+   * scan they were opened to extend — the caller decides, because from inside
+   * `captureSession` an abandoned scan and one being added to are the same
+   * array.
    */
-  function handleAddCapture(uri: string) {
-    captureSession.capture(uri);
+  function addFromCamera() {
     setAddSheet(false);
+    if (scannerBelow) {
+      goBack();
+      return;
+    }
+    navigation.navigate('Scanner', { adding: true });
   }
 
   function addFromLibrary() {
@@ -131,94 +124,28 @@ export function CapturedPagesScreen() {
     // sends `pages[0]`, the app then transcribed page 2 while the page just
     // re-shot was never sent at all.
     //
-    // **Opens the same sheet "Add page" does, straight to the camera.** This
-    // used to navigate to the full-screen scanner, which was its own route
-    // with its own reasoning here about `navigate` versus `goBack`; there is
-    // no route to leave anymore, so none of that applies. `capture` already
-    // knows a retake is armed and replaces in place regardless of which
-    // screen called it — this just has to arm one and open a camera.
+    // `navigate` rather than `goBack`: on the scanner route the viewfinder is
+    // below this screen and navigating pops back to it, unmounted-effect and
+    // all. Pages that arrived through Import have no scanner below them, and
+    // `goBack` there dropped the musician onto the Today tab with the scan
+    // unreachable.
     captureSession.beginRetake(id);
-    setSheetMode('camera');
-    setAddSheet(true);
-  }
-
-  /**
-   * The sheet both empty and non-empty states open on "Add page" — same
-   * markup either way, so pulled out once rather than kept as two copies
-   * that could drift.
-   */
-  function renderAddPageSheet() {
-    return (
-      <BottomSheet
-        visible={addSheet}
-        onClose={() => setAddSheet(false)}
-        title={sheetMode === 'menu' ? 'Add page' : undefined}
-        expand={sheetMode === 'camera'}
-        hideCloseButton={sheetMode === 'camera'}
-        dragWholeBody={sheetMode === 'camera'}
-      >
-        {sheetMode === 'camera' ? (
-          <InlineCameraCapture
-            onCapture={handleAddCapture}
-            onCancel={() => {
-              // A retake has nowhere to fall back to — there is no menu
-              // version of "redo this one page", so canceling means
-              // abandoning the retake outright rather than returning to a
-              // choice of actions. An ordinary "add page" still has that
-              // choice, so it goes back to it instead.
-              if (captureSession.retaking() !== null) {
-                captureSession.cancelRetake();
-                setAddSheet(false);
-                return;
-              }
-              setSheetMode('menu');
-            }}
-            // Choosing a library photo mid-retake would leave the retake
-            // still armed for whatever tapped the shutter next — `capture`
-            // deliberately leaves it that way, see its own docstring — which
-            // is a confusing thing to hand a musician expecting the picker to
-            // finish the retake. The original scanner never offered this
-            // combination either, so this keeps that boundary rather than
-            // inventing new behavior for it.
-            onChooseImages={
-              captureSession.retaking() === null ? addFromLibrary : undefined
-            }
-          />
-        ) : (
-          <>
-            {/*
-              Named by what the musician has in their hand, the way
-              `AddPieceSheet` names its four — not by what the app does with
-              it.
-            */}
-            <SheetOptionRow
-              icon={Camera}
-              label="Photograph a page"
-              description="Use the camera on the page in front of you."
-              onPress={() => setSheetMode('camera')}
-              divided={false}
-            />
-            <SheetOptionRow
-              icon={Images}
-              label="Choose photos"
-              description="Pictures of the music already on this device."
-              onPress={addFromLibrary}
-            />
-          </>
-        )}
-      </BottomSheet>
-    );
+    navigation.navigate('Scanner');
   }
 
   if (pages.length === 0) {
     const everHeld = captureSession.hasHeldPages();
     return (
       <ScreenContainer>
-        <PageHeader
-          title="Review pages"
-          onBack={goBack}
-          backLabel="Back"
-        />
+        {/*
+          **No heading here, and one on the populated screen.** "Review pages"
+          in full serif above "No pages yet" in serif is two headings, and the
+          larger of them is about something that is not on the screen — two
+          competing focal points, which §3 law 4 calls a hierarchy that is
+          wrong. The empty state is the whole screen, so it is the title too.
+          The back row stays, for the touch-target reason `PageHeader` gives.
+        */}
+        <PageHeader onBack={goBack} backLabel={scannerBelow ? 'Back to the scanner' : 'Back'} />
         {/*
           **Two empty states, because empty means two things.** A scan whose
           pages were all removed, and one that never had any — which is what a
@@ -229,18 +156,51 @@ export function CapturedPagesScreen() {
           is a small lie about their own actions.
         */}
         <EmptyState
+          fill
           icon={Layers}
           title={everHeld ? 'No pages left' : 'No pages yet'}
-          description={
-            everHeld
-              ? "You've removed every page. Capture at least one to continue."
-              : 'Photograph a page of sheet music to start a scan.'
-          }
+          // No description: both branches restated what is already on screen.
+          // "Photograph a page of sheet music to start a scan" sat above a
+          // button reading "Photograph a page", and "You've removed every
+          // page" sat under a title reading "No pages left". The hint below
+          // is the one sentence here that says something neither the title
+          // nor the button does.
+          // **The cheapest place in the product to improve reading accuracy.**
+          // Everything downstream of this screen is decided by how the page
+          // was photographed, and this is the one moment the app has a
+          // musician's attention before they take the first one. One sentence,
+          // and it is the one most likely to save a failed transcription.
+          hint="Flat, in daylight, whole page in frame."
           actionLabel={everHeld ? 'Add page' : 'Photograph a page'}
+          actionTone="primary"
           onActionPress={addPage}
+          // The second route, which was behind the button above: both ways of
+          // getting a page in are named, on the screen that has neither.
+          secondaryLabel="Choose photos"
+          onSecondaryPress={addFromLibrary}
         />
 
-      {renderAddPageSheet()}
+      <BottomSheet
+        visible={addSheet}
+        onClose={() => setAddSheet(false)}
+        title="Add page"
+      >
+        {/*
+          Named by what the musician has in their hand, the way `AddPieceSheet`
+          names its four — not by what the app does with it.
+        */}
+        <SheetOptionRow
+          icon={Camera}
+          label="Photograph a page"
+          onPress={addFromCamera}
+          divided={false}
+        />
+        <SheetOptionRow
+          icon={Images}
+          label="Choose photos"
+          onPress={addFromLibrary}
+        />
+      </BottomSheet>
       </ScreenContainer>
     );
   }
@@ -258,18 +218,30 @@ export function CapturedPagesScreen() {
         />
       }
     >
-      <PageHeader
-        eyebrow={pageCountLabel(pages.length)}
-        title="Review pages"
-        onBack={goBack}
-        backLabel="Back"
-      />
+      {/*
+        The redesign's head (`redesign/ReviewPages.dc.html`): a way back in
+        words and the title. The count is on the button at the bottom, which is
+        where it is a promise ("Continue with 4 pages") rather than a caption.
+      */}
+      <View style={styles.head}>
+        {/* It said "Back to the scanner" on a route with no scanner on it. */}
+        <BackLink label={scannerBelow ? 'Back to the scanner' : 'Back'} onPress={goBack} />
+        <Text variant="screenTitle" accessibilityRole="header" style={styles.title}>
+          Review pages
+        </Text>
+      </View>
 
-      <Text variant="metadataSmall" color="textTertiary" style={styles.hint}>
-        {pages.length === 1
-          ? 'This is the page InTempo will read.'
-          : 'InTempo uploads and reads every page in this order.'}
-      </Text>
+      {/*
+        The caveat, only when there is one: a page worth another look before
+        the scan is sent. The order sentence it used to lead with is what the
+        numbered rows already say. Both live in `pageQueue.ts` — a rule in a
+        `.tsx` is a rule nothing checks.
+      */}
+      {doubtfulCount(pages) > 0 ? (
+        <Text variant="metadataSmall" color="textSecondary" style={styles.hint}>
+          {queueSummary(pages)}
+        </Text>
+      ) : null}
 
       <DraggablePageList
         pages={pages}
@@ -289,14 +261,14 @@ export function CapturedPagesScreen() {
           label="Add page"
           icon={Plus}
           onPress={addPage}
-          style={styles.addPage}
+          style={[styles.addPage, styles.addPagePill]}
         />
       )}
 
       <ConfirmDialog
         visible={pendingDelete !== null}
         title={`Delete page ${pendingPosition}?`}
-        message="The photo goes with it. You'd have to shoot the page again."
+        message="You’d have to photograph it again."
         confirmLabel="Delete"
         onConfirm={() => {
           if (pendingDelete) {
@@ -307,7 +279,27 @@ export function CapturedPagesScreen() {
         onCancel={() => setPendingDelete(null)}
       />
 
-      {renderAddPageSheet()}
+      <BottomSheet
+        visible={addSheet}
+        onClose={() => setAddSheet(false)}
+        title="Add page"
+      >
+        {/*
+          Named by what the musician has in their hand, the way `AddPieceSheet`
+          names its four — not by what the app does with it.
+        */}
+        <SheetOptionRow
+          icon={Camera}
+          label="Photograph a page"
+          onPress={addFromCamera}
+          divided={false}
+        />
+        <SheetOptionRow
+          icon={Images}
+          label="Choose photos"
+          onPress={addFromLibrary}
+        />
+      </BottomSheet>
 
       {/*
         Held by index and read back out of `pages`, so deleting or reordering
@@ -325,10 +317,24 @@ export function CapturedPagesScreen() {
 }
 
 const styles = StyleSheet.create({
+  head: {
+    paddingTop: spacing.md,
+    marginBottom: spacing['2xl'],
+  },
+  title: {
+    marginTop: spacing.xs,
+  },
   hint: {
-    marginBottom: spacing.md,
+    marginTop: -spacing.md,
+    marginBottom: spacing.lg,
   },
   addPage: {
     marginTop: spacing.xl,
+  },
+  // The size of its words, at the start of the column: adding a page is
+  // something you might do, not the thing this screen is for.
+  addPagePill: {
+    alignSelf: 'flex-start',
+    paddingHorizontal: spacing.xl,
   },
 });

@@ -57,7 +57,7 @@ export const screenConfig: LinkingOptions<RootStackParamList>['config'] = {
       // A piece and the things that belong to it.
       PieceDetail: 'pieces/:pieceId',
       PieceScore: 'pieces/:pieceId/score',
-      // **The one route whose parameter is not a string.**
+      // **A parameter that is not a string** (`Record.startAt` below is the other).
       //
       // `MeasureEdit` takes `measureNumber: number`, and a URL parameter always
       // arrives as text — React Navigation does not coerce it. Without `parse`,
@@ -71,7 +71,16 @@ export const screenConfig: LinkingOptions<RootStackParamList>['config'] = {
         parse: { measureNumber: (value: string) => Number(value) },
         stringify: { measureNumber: (value: number) => String(value) },
       },
-      Record: 'pieces/:pieceId/record',
+      ProofRead: 'pieces/:pieceId/check',
+      // `startAt` rides as a query parameter (Insights' "Practice bars 7–8")
+      // and arrives as text, like `measureNumber` above.
+      Record: {
+        path: 'pieces/:pieceId/record',
+        parse: { startAt: (value: string) => Number(value) },
+      },
+      Tempo: 'pieces/:pieceId/tempo',
+      SetTempo: 'pieces/:pieceId/set-tempo',
+      UploadRecording: 'pieces/:pieceId/upload',
       Verdict: 'analyses/:analysisId',
       Warmup: 'warmup',
 
@@ -79,10 +88,8 @@ export const screenConfig: LinkingOptions<RootStackParamList>['config'] = {
       // the pages themselves live in memory: someone who refreshes mid-scan
       // should land on the step they were on and find it empty, which is
       // recoverable, rather than on Today wondering where the scan went.
-      //
-      // No entry for the camera itself: it is inline wherever it appears now,
-      // never its own screen, so there is nothing here for a URL to point at.
       AddPiece: 'add/:option',
+      Scanner: 'scan',
       CapturedPages: 'scan/pages',
       Transcribe: 'scan/sending',
       TranscriptionReview: 'scan/name',

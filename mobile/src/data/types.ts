@@ -127,6 +127,8 @@ export interface CorrectionInput {
   comment?: string | null;
 }
 
+export type Hairpin = 'crescendo' | 'diminuendo';
+
 export type Dynamics =
   | 'ppp' | 'pp' | 'p' | 'mp' | 'mf' | 'f' | 'ff' | 'fff'
   | 'fp' | 'sfz' | 'sf' | 'fz';
@@ -213,15 +215,29 @@ export interface ScoreNote {
    * chord is one attack. What this carries is the part the reading used to
    * drop, so a stave can draw both noteheads instead of one.
    *
-   * Absent on every score written before it was recorded. **Nothing draws it
-   * yet** — `engrave.ts` places one notehead per note, and giving it a second
-   * is a change to the stave, so it goes through the owner (CLAUDE.md §2).
+   * Absent on every score written before it was recorded. The stave draws
+   * each member as a notehead on the principal's stem (`StaveNote.chord`), and
+   * Listen sounds them at the principal's onset.
    */
   chord_pitches?: string[];
   /** The printed duration is intentionally held beyond its written value. */
   fermata?: boolean;
   /** Audible grace-note attacks immediately before this main note. */
   grace_notes?: number;
+  /**
+   * The grace notes' pitches, in the order they are played. Listen plays an
+   * ornament only when it has every one: a count alone stays silent, because
+   * an invented note is worse than a missing one.
+   */
+  grace_pitches?: string[];
+  /**
+   * A crescendo or diminuendo begins here — a hairpin, or the word. Playback
+   * only: Listen moves the level from this note to the next one written
+   * (`expression.levelsAlong`). Nothing in the timing reads it.
+   */
+  hairpin?: Hairpin | null;
+  /** The hairpin running into this note ends on it. */
+  hairpin_end?: boolean;
 }
 
 export interface ScoreSlur {
@@ -481,6 +497,15 @@ export interface AnalysisResponse {
   result_json: Record<string, unknown> | null;
   failure_reason: string | null;
   alignment_quality: number | null;
+  /**
+   * Which leg of the pipeline an in-flight run has reached, or null.
+   *
+   * Advisory: `status` remains the authority on whether an analysis is
+   * finished. Null on a row the runner has not picked up, on a finished row,
+   * and on a deployment whose table predates migration 025 — all of which
+   * `progressFor` reads as "no finer information" rather than as no progress.
+   */
+  stage: string | null;
   created_at: string;
   updated_at: string;
   finished_at: string | null;
@@ -497,7 +522,7 @@ export interface AnalysisResponse {
  * here is normalised to rush-positive in one place — `toTake` in
  * `data/sources/api.ts` — and nowhere else.
  */
-export type ResultStatus = 'ok' | 'alignment_failed' | 'no_onsets';
+export type ResultStatus = 'ok' | 'alignment_failed' | 'no_onsets' | 'not_played';
 
 export interface PerNoteResult {
   global_index: number;
@@ -593,6 +618,50 @@ export interface AnalysisResultJson {
   n_expected_onsets: number;
   n_missed_notes: number;
   n_extra_notes: number;
+  /**
+   * What the pipeline knows beyond the verdict — the pace actually played,
+   * whether it held, how evenly, and the take split by written note value.
+   *
+   * Optional because a take analysed before the pipeline computed any of it
+   * has none, and every field inside is independently nullable: a short take
+   * has a pace and a spread but no trustworthy drift.
+   */
+  insights?: AnalysisInsights | null;
+}
+
+/** One written note value, and how it was timed across the take. */
+export interface NoteValueTiming {
+  beats: number;
+  /** What a musician calls it, or null for a length with no plain name. */
+  label: string | null;
+  note_count: number;
+  /** Mean delta for this value, in percent of a beat. Negative is early. */
+  mean_delta_pct: number;
+}
+
+/**
+ * The single most unusual thing about a take, already a finished sentence.
+ *
+ * Ranked server-side across every candidate rather than chosen by a fixed
+ * priority, so a take whose real story is the sixteenths does not lead with a
+ * 2 BPM tempo difference nobody would notice.
+ */
+export interface TakeFinding {
+  kind: 'tempo' | 'drift' | 'note_value' | 'steadiness';
+  text: string;
+  /** How many times its own "worth saying" threshold this cleared. */
+  weight: number;
+}
+
+export interface AnalysisInsights {
+  played_bpm: number | null;
+  tempo_difference_bpm: number | null;
+  drift_bpm: number | null;
+  steadiness_pct: number | null;
+  by_note_value: NoteValueTiming[];
+  standout_value: NoteValueTiming | null;
+  /** Null when nothing clears its threshold, which is the common case. */
+  lead: TakeFinding | null;
 }
 
 /** POST /v1/upload/score-image and /v1/upload/audio */
@@ -903,6 +972,13 @@ export interface TakeResult {
   status: ResultStatus;
   /** The pipeline's sentence, shown verbatim. */
   headline: string;
+  /**
+   * One line under the headline, or null on the takes where there is nothing
+   * worth adding — which is most of them, deliberately. A screen that always
+   * has a second sentence teaches a musician that the second sentence is
+   * furniture, and then the one that matters is not read either.
+   */
+  finding: TakeFinding | null;
   direction: Direction;
   verdict: Verdict;
   /** Alignment was poor enough that the numbers deserve a caveat. */

@@ -5,7 +5,9 @@ import { ScoreThumbnail } from '../../components/pieces/ScoreThumbnail';
 import { Card } from '../../components/primitives/Card';
 import { Text } from '../../components/primitives/Text';
 import type { CapturedPage } from '../../data/captureSession';
+import { pageNote } from '../../lib/scan/pageQueue';
 import {
+  BORDER_WIDTH,
   colors,
   ICON_SIZE,
   ICON_STROKE_WIDTH,
@@ -47,12 +49,15 @@ export function PageRow({
   onMoveUp,
   onMoveDown,
 }: PageRowProps) {
+  const note = pageNote(page);
   return (
     <Card style={dragging ? styles.lifted : undefined} padded={false}>
       <View
         style={styles.row}
         accessible
-        accessibilityLabel={`Page ${position} of ${total}`}
+        accessibilityLabel={
+          note ? `Page ${position} of ${total}. ${note}` : `Page ${position} of ${total}`
+        }
         accessibilityActions={[
           { name: 'moveUp', label: 'Move up' },
           { name: 'moveDown', label: 'Move down' },
@@ -78,20 +83,25 @@ export function PageRow({
           accessibilityLabel={`View page ${position} full size`}
           style={({ pressed }) => [styles.thumbnailPress, pressed && styles.thumbnailPressed]}
         >
-          <ScoreThumbnail
-            source={page.source}
-            style={styles.thumbnail}
-            // Contain, not the component's own `cover` default. This row
-            // exists so a musician can check a capture before it's sent off
-            // to be read — cropping it to fill a fixed box is the same
-            // mistake `PagePreview` was written to fix, one row up.
-            fit="contain"
-          />
+          <ScoreThumbnail source={page.source} style={styles.thumbnail} />
         </Pressable>
 
-        <Text variant="button" style={styles.position}>
-          Page {position}
-        </Text>
+        {/*
+          **The condition, where the page is, before anything is sent.** The
+          scanner measures every photograph it takes and the finding used to
+          live and die on that screen, so a page the app had already decided it
+          could not read queued up looking like every other one. Only a page
+          worth another look says anything — see `pageQueue.ts`, which owns the
+          rule and the wording.
+        */}
+        <View style={styles.position}>
+          <Text variant="button">Page {position}</Text>
+          {note ? (
+            <Text variant="metadataSmall" color="accentText" style={styles.note}>
+              {note}
+            </Text>
+          ) : null}
+        </View>
 
         <PageAction
           icon={RotateCcw}
@@ -156,8 +166,12 @@ const styles = StyleSheet.create({
     padding: spacing.sm,
     gap: spacing.sm,
   },
+  // A page, edged like one (`redesign/ReviewPages.dc.html`): the photograph
+  // is mostly white paper, and without an edge it bled into the white card.
   thumbnailPress: {
-    borderRadius: radii.sm,
+    borderRadius: 6,
+    borderWidth: BORDER_WIDTH,
+    borderColor: colors.border,
     overflow: 'hidden',
   },
   // A tap gets an immediate response, before the sheet it opens arrives —
@@ -172,6 +186,9 @@ const styles = StyleSheet.create({
   position: {
     flex: 1,
     marginLeft: spacing.xs,
+  },
+  note: {
+    marginTop: 2,
   },
   action: {
     width: MIN_TOUCH_TARGET,

@@ -7,8 +7,6 @@ import { ComposerField } from '../../components/pieces/ComposerField';
 import { useState } from 'react';
 import { Pressable, StyleSheet, View } from 'react-native';
 
-import { BottomSheet } from '../../components/overlays/BottomSheet';
-import { InlineCameraCapture } from '../../components/pieces/InlineCameraCapture';
 import {
   Input,
   PageHeader,
@@ -17,7 +15,6 @@ import {
   SecondaryButton,
   Text,
 } from '../../components/primitives';
-import { captureSession } from '../../data/captureSession';
 import { useImportPiece } from '../../data/hooks/usePieces';
 import { BORDER_WIDTH, colors, MIN_TOUCH_TARGET, spacing } from '../../design';
 import {
@@ -94,7 +91,6 @@ export function ImportFileScreen() {
   const [part, setPart] = useState<string | null>(null);
   const [title, setTitle] = useState('');
   const [composer, setComposer] = useState('');
-  const [showCamera, setShowCamera] = useState(false);
 
   /** Web hands back a Blob; native hands back a URI. Both read the same way. */
   async function bytesOf(asset: DocumentPicker.DocumentPickerAsset) {
@@ -125,7 +121,7 @@ export function ImportFileScreen() {
       const xml = readMusicXML(await bytesOf(asset));
       if (!/<score-partwise|<score-timewise/i.test(xml)) {
         setError(
-          `${asset.name} isn't a MusicXML score. Export one from MuseScore, Sibelius or Finale and try again.`,
+          `${asset.name} isn't a MusicXML file.`,
         );
         return;
       }
@@ -160,7 +156,7 @@ export function ImportFileScreen() {
     }
     const trimmed = title.trim();
     if (!trimmed) {
-      setError('A title, at least — it is how you will find this again.');
+      setError('Add a title.');
       return;
     }
 
@@ -183,26 +179,13 @@ export function ImportFileScreen() {
     }
   }
 
-  /**
-   * The camera fallback's own capture — a fresh session and straight to
-   * review, same as `AddPieceSheet`'s camera option, since this screen never
-   * takes `attachToPieceId` or `adding`: reached only from "Add piece", never
-   * from a piece already in the library.
-   */
-  function handleCameraCapture(uri: string) {
-    captureSession.reset();
-    captureSession.capture(uri);
-    setShowCamera(false);
-    navigation.replace('CapturedPages');
-  }
-
   const choosingPart = chosen !== null && part === null;
   const chosenPart = chosen?.parts.find((entry) => entry.id === part) ?? null;
 
   return (
     <ScreenContainer>
       <PageHeader
-        title="Open a notation file"
+        title="Open a score file"
         onBack={goBack}
         backLabel="Back"
       />
@@ -210,9 +193,7 @@ export function ImportFileScreen() {
       {chosen === null ? (
         <>
           <Text variant="body" color="textSecondary" style={styles.lede}>
-            A MusicXML file from MuseScore, Sibelius or Finale. The notes come
-            through exactly as written, so nothing has to be read from a
-            photograph.
+            From MuseScore, Sibelius or Finale.
           </Text>
 
           <PrimaryButton
@@ -226,13 +207,12 @@ export function ImportFileScreen() {
 
           <SecondaryButton
             label="Photograph the music instead"
-            onPress={() => setShowCamera(true)}
+            onPress={() => navigation.replace('Scanner')}
             style={styles.secondary}
           />
 
           <Text variant="metadataSmall" color="textTertiary" style={styles.caveat}>
-            Compressed .mxl files are fine. A score with several parts will ask
-            which one you play.
+            .mxl files work too.
           </Text>
         </>
       ) : (
@@ -328,19 +308,6 @@ export function ImportFileScreen() {
           {error}
         </Text>
       ) : null}
-
-      <BottomSheet
-        visible={showCamera}
-        onClose={() => setShowCamera(false)}
-        expand
-        hideCloseButton
-        dragWholeBody
-      >
-        <InlineCameraCapture
-          onCapture={handleCameraCapture}
-          onCancel={() => setShowCamera(false)}
-        />
-      </BottomSheet>
     </ScreenContainer>
   );
 }

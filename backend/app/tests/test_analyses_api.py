@@ -12,10 +12,13 @@ from fastapi.testclient import TestClient
 from app import db as db_module
 from app.main import app
 from app.routers import analyses as analyses_module
+from app.services.audio import onset_settings_for
+from app.services.audio_config import load_audio_config
 from app.tests.audio_helpers import evenly_spaced, synth_click_track
 from app.tests.fake_supabase import FakeSupabase
 from app.workers import analysis_runner, dispatch
 from app.workers.analysis_runner import sweep_stuck_analyses
+from app.services import take_archive
 
 PROJECT_HOST = "https://test.supabase.invalid"
 
@@ -26,8 +29,16 @@ GOOD_SCORE_JSON = {
     "tempo_marking": None,
     "bpm_hint": None,
     "measures": [
-        {"measure_number": 1, "notes": [{"pitch": "A4", "duration": "quarter"}] * 4, "slurs": []},
-        {"measure_number": 2, "notes": [{"pitch": "A4", "duration": "quarter"}] * 4, "slurs": []},
+        {
+            "measure_number": 1,
+            "notes": [{"pitch": "A4", "duration": "quarter"}] * 4,
+            "slurs": [],
+        },
+        {
+            "measure_number": 2,
+            "notes": [{"pitch": "A4", "duration": "quarter"}] * 4,
+            "slurs": [],
+        },
     ],
     "repeats": [],
     "ocr_confidence": 0.9,
@@ -77,9 +88,15 @@ def _install(monkeypatch: pytest.MonkeyPatch, fake: FakeSupabase) -> None:
 
 
 def test_post_unauthenticated_returns_401(client: TestClient) -> None:
-    res = client.post("/v1/analyses", json={
-        "score_id": str(uuid4()), "audio_url": "x", "target_bpm": 120, "bpm_source": "manual",
-    })
+    res = client.post(
+        "/v1/analyses",
+        json={
+            "score_id": str(uuid4()),
+            "audio_url": "x",
+            "target_bpm": 120,
+            "bpm_source": "manual",
+        },
+    )
     assert res.status_code == 401
 
 
@@ -131,7 +148,10 @@ def test_post_enqueues_and_returns_202(
     user_id = uuid4()
     score_id = uuid4()
     fake = FakeSupabase()
-    fake.seed("scores", [{"id": str(score_id), "user_id": str(user_id), "score_json": GOOD_SCORE_JSON}])
+    fake.seed(
+        "scores",
+        [{"id": str(score_id), "user_id": str(user_id), "score_json": GOOD_SCORE_JSON}],
+    )
     _install(monkeypatch, fake)
 
     # Spy on the background worker instead of running it here.
@@ -219,12 +239,24 @@ def test_full_flow_queued_to_done(
     user_id = uuid4()
     score_id = uuid4()
     fake = FakeSupabase()
-    fake.seed("scores", [{"id": str(score_id), "user_id": str(user_id), "score_json": GOOD_SCORE_JSON}])
+    fake.seed(
+        "scores",
+        [{"id": str(score_id), "user_id": str(user_id), "score_json": GOOD_SCORE_JSON}],
+    )
     _install(monkeypatch, fake)
     # Real worker runs, on `dispatch`'s pool; only stub the storage fetch so
     # the real pipeline analyzes real audio. `_analysed()` below is what waits
     # for it — see that helper for why the wait is now explicit.
     monkeypatch.setattr(analysis_runner, "download_audio", lambda _url: _wav_bytes())
+
+    # The object the take was uploaded to, so the end of this flow has
+    # something real to delete. Seeded rather than assumed: the last thing
+    # `run_analysis` does is swap this WAV for an Opus, and until the fake
+    # modelled storage that call raised `AttributeError` into the worker
+    # pool's catch-all and this test passed anyway.
+    audio_url = _audio_url(user_id)
+    wav_key = f"{user_id}/{audio_url.rsplit('/', 1)[1].split('?')[0]}"
+    fake.put_object("audio-uploads", wav_key, _wav_bytes())
 
     token = make_token(sub=user_id)
     post = client.post(
@@ -232,7 +264,7 @@ def test_full_flow_queued_to_done(
         headers={"Authorization": f"Bearer {token}"},
         json={
             "score_id": str(score_id),
-            "audio_url": _audio_url(user_id),
+            "audio_url": audio_url,
             "target_bpm": 120,
             "bpm_source": "manual",
         },
@@ -241,7 +273,9 @@ def test_full_flow_queued_to_done(
     analysis_id = post.json()["analysis_id"]
     _analysed()
 
-    got = client.get(f"/v1/analyses/{analysis_id}", headers={"Authorization": f"Bearer {token}"})
+    got = client.get(
+        f"/v1/analyses/{analysis_id}", headers={"Authorization": f"Bearer {token}"}
+    )
     assert got.status_code == 200
     body = got.json()
     assert body["status"] == "done"
@@ -249,17 +283,48 @@ def test_full_flow_queued_to_done(
     assert body["alignment_quality"] is not None
     assert body["finished_at"] is not None
 
+    # And the take now costs a fraction of what it did. This is the only test
+    # that reaches `keep_playback_copy` through the worker rather than calling
+    # it directly, so it is the only one that can show the verdict and the
+    # archiving are one path: the Opus is beside the WAV and the row names it.
+    opus_key = f"{wav_key.removesuffix('.wav')}.opus"
+    assert fake.table("analyses").rows[0]["playback_key"] == opus_key
+    # **The WAV outlives the verdict by the life of a link to it.** A phone
+    # that asked for its recording a moment before the row named the Opus
+    # holds a link to the WAV; deleting it here is what made one fail.
+    assert fake.object_keys("audio-uploads") == {wav_key, opus_key}
+    finished = datetime.fromisoformat(fake.table("analyses").rows[0]["finished_at"])
+    released = take_archive.sweep_judged_originals(
+        fake, now=finished + take_archive.RELEASE_AFTER + timedelta(seconds=1)
+    )
+    assert released == 1
+    assert fake.object_keys("audio-uploads") == {opus_key}
 
-def test_worker_marks_failed_when_audio_unavailable(monkeypatch: pytest.MonkeyPatch) -> None:
+
+def test_worker_marks_failed_when_audio_unavailable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     user_id, score_id = uuid4(), uuid4()
     fake = FakeSupabase()
-    fake.seed("scores", [{"id": str(score_id), "user_id": str(user_id), "score_json": GOOD_SCORE_JSON}])
+    fake.seed(
+        "scores",
+        [{"id": str(score_id), "user_id": str(user_id), "score_json": GOOD_SCORE_JSON}],
+    )
     analysis_id = str(uuid4())
-    fake.seed("analyses", [{
-        "id": analysis_id, "user_id": str(user_id), "score_id": str(score_id),
-        "audio_url": _audio_url(user_id), "target_bpm": 120, "bpm_source": "manual",
-        "status": "queued",
-    }])
+    fake.seed(
+        "analyses",
+        [
+            {
+                "id": analysis_id,
+                "user_id": str(user_id),
+                "score_id": str(score_id),
+                "audio_url": _audio_url(user_id),
+                "target_bpm": 120,
+                "bpm_source": "manual",
+                "status": "queued",
+            }
+        ],
+    )
     monkeypatch.setattr(analysis_runner, "get_service_client", lambda: fake)
 
     def _boom(_url):
@@ -303,6 +368,11 @@ def _analysis_row(user_id: UUID, score_id: UUID, **over: Any) -> dict:
         "metronome_mode": "off",
         "result_json": {"verdict": {"text": "Steady"}},
         "alignment_quality": 0.9,
+        # A finished row carries no stage in production — the runner clears it
+        # — but this seed exists to prove the projection *names* every column,
+        # and a null cannot tell a kept field from a dropped one. See the
+        # assertion in `test_the_light_projection_names_every_other_field`.
+        "stage": "listening",
         "created_at": now,
         "updated_at": now,
         "finished_at": now,
@@ -329,9 +399,7 @@ def test_recording_playback_is_private_and_short_lived(
     monkeypatch.setattr(analyses_module, "readable_audio_url", _sign)
     headers = {"Authorization": f"Bearer {make_token(sub=mine)}"}
 
-    response = client.get(
-        f"/v1/analyses/{mine_row['id']}/recording", headers=headers
-    )
+    response = client.get(f"/v1/analyses/{mine_row['id']}/recording", headers=headers)
     assert response.status_code == 200
     assert response.json() == {
         "url": "https://storage.test/signed/take.wav?token=short-lived",
@@ -342,9 +410,7 @@ def test_recording_playback_is_private_and_short_lived(
 
     # The same response covers an unknown id and another musician's id. The
     # endpoint must not reveal that the latter recording exists.
-    hidden = client.get(
-        f"/v1/analyses/{their_row['id']}/recording", headers=headers
-    )
+    hidden = client.get(f"/v1/analyses/{their_row['id']}/recording", headers=headers)
     assert hidden.status_code == 404
     assert len(seen) == 1
 
@@ -356,9 +422,7 @@ def test_recording_playback_is_private_and_short_lived(
         audio_url=f"{PROJECT_HOST}/storage/v1/object/authenticated/audio-uploads/{theirs}/take.wav",
     )
     fake.table("analyses").rows.append(corrupt)
-    refused = client.get(
-        f"/v1/analyses/{corrupt['id']}/recording", headers=headers
-    )
+    refused = client.get(f"/v1/analyses/{corrupt['id']}/recording", headers=headers)
     assert refused.status_code == 404
     assert len(seen) == 1
 
@@ -386,6 +450,70 @@ def test_recording_playback_reports_a_temporary_storage_failure(
     )
     assert response.status_code == 503
     assert response.json()["detail"] == "recording is temporarily unavailable"
+
+
+def test_a_reclaimed_recording_is_gone_rather_than_temporarily_unavailable(
+    monkeypatch: pytest.MonkeyPatch, client: TestClient, make_token: Callable[..., str]
+) -> None:
+    """A failed take whose WAV the sweep reclaimed a day later.
+
+    `audio_url` still names the upload the row was created from — 018 says at
+    length why that column keeps meaning that — so without the mark this falls
+    through to signing a key that no longer exists, and a failed signature is
+    reported as **503, temporarily** unavailable. It is not temporary: the
+    object was deleted on purpose and is never coming back. 404 is what 018
+    already names as the answer for a take whose audio is gone, and it is the
+    difference between a player that retries forever and one that stops.
+    """
+    user_id = uuid4()
+    row = _analysis_row(
+        user_id,
+        uuid4(),
+        status="failed",
+        failure_reason="internal_error",
+        audio_reclaimed_at=datetime.now(tz=timezone.utc).isoformat(),
+    )
+    fake = FakeSupabase()
+    fake.seed("analyses", [row])
+    _install(monkeypatch, fake)
+
+    def _must_not_sign(_client: Any, _reference: str) -> str:
+        raise AssertionError("signed a key the sweep deleted")
+
+    monkeypatch.setattr(analyses_module, "readable_audio_url", _must_not_sign)
+    response = client.get(
+        f"/v1/analyses/{row['id']}/recording",
+        headers={"Authorization": f"Bearer {make_token(sub=user_id)}"},
+    )
+
+    assert response.status_code == 404
+    assert response.json()["detail"] == "recording not found"
+
+
+def test_a_judged_take_still_plays_after_its_wav_was_replaced(
+    monkeypatch: pytest.MonkeyPatch, client: TestClient, make_token: Callable[..., str]
+) -> None:
+    """The other side of the branch above, which is the one that could break
+    playback for every analysed take: `playback_key` names an Opus that is
+    really there, and `audio_reclaimed_at` has nothing to say about it."""
+    user_id = uuid4()
+    row = _analysis_row(user_id, uuid4(), playback_key=f"{user_id}/take.opus")
+    fake = FakeSupabase()
+    fake.seed("analyses", [row])
+    _install(monkeypatch, fake)
+    monkeypatch.setattr(
+        analyses_module,
+        "readable_audio_url",
+        lambda _client, reference: f"https://storage.test/{reference}?token=x",
+    )
+
+    response = client.get(
+        f"/v1/analyses/{row['id']}/recording",
+        headers={"Authorization": f"Bearer {make_token(sub=user_id)}"},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["url"].endswith(f"{user_id}/take.opus?token=x")
 
 
 def test_list_returns_only_the_callers_analyses(
@@ -435,7 +563,9 @@ def test_list_filters_by_score_and_status(
     assert by_score.status_code == 200
     assert len(by_score.json()) == 2
 
-    done_only = client.get(f"/v1/analyses?score_id={wanted}&status=done", headers=headers)
+    done_only = client.get(
+        f"/v1/analyses?score_id={wanted}&status=done", headers=headers
+    )
     assert done_only.status_code == 200
     assert [row["status"] for row in done_only.json()] == ["done"]
 
@@ -515,6 +645,12 @@ def test_the_light_projection_names_every_other_field(
         "skip_long_rests": True,
         "from_measure": 17,
         "failure_reason": "the take was silent",
+        # Added with the field itself, because this test fails rather than
+        # skips when a response field has no distinguishing value — which is
+        # how it caught `assignment_id` arriving in the model. A fixed id
+        # rather than `uuid4()`: the assertion only needs it to be non-null and
+        # a stable one reads the same in every failure message.
+        "assignment_id": "6bd3f2e1-0000-4000-8000-00000000a551",
     }
     user_id = uuid4()
     row = _analysis_row(user_id, uuid4(), status="done", **distinctive)
@@ -592,7 +728,9 @@ def test_paging_walks_the_list_without_repeating_or_skipping(
     fake.seed(
         "analyses",
         [
-            _analysis_row(user_id, score_id, created_at=f"2026-01-{day:02d}T09:00:00+00:00")
+            _analysis_row(
+                user_id, score_id, created_at=f"2026-01-{day:02d}T09:00:00+00:00"
+            )
             for day in range(1, 8)
         ],
     )
@@ -624,12 +762,19 @@ def test_sweeper_recovers_stuck_rows(monkeypatch: pytest.MonkeyPatch) -> None:
     fake = FakeSupabase()
     old = (datetime.now(tz=timezone.utc) - timedelta(minutes=15)).isoformat()
     fresh = datetime.now(tz=timezone.utc).isoformat()
-    fake.seed("analyses", [
-        {"id": "1", "status": "processing", "updated_at": old},
-        {"id": "2", "status": "queued", "updated_at": old},
-        {"id": "3", "status": "processing", "updated_at": fresh},  # too recent — leave it
-        {"id": "4", "status": "done", "updated_at": old},  # already terminal
-    ])
+    fake.seed(
+        "analyses",
+        [
+            {"id": "1", "status": "processing", "updated_at": old},
+            {"id": "2", "status": "queued", "updated_at": old},
+            {
+                "id": "3",
+                "status": "processing",
+                "updated_at": fresh,
+            },  # too recent — leave it
+            {"id": "4", "status": "done", "updated_at": old},  # already terminal
+        ],
+    )
 
     swept = sweep_stuck_analyses(fake)
 
@@ -681,32 +826,45 @@ def _submit(
 
 
 @pytest.mark.parametrize(
-    ("instrument", "expected_flag"),
+    ("instrument", "expected_delta", "expected_highpass"),
     [
-        ("double_bass", True),
-        ("cello", False),
-        ("violin", False),
-        (None, False),
+        ("double_bass", 0.05, 80.0),
+        ("cello", 0.07, 0.0),
+        ("viola", 0.07, 0.0),
+        ("violin", 0.07, 0.0),
+        (None, 0.07, 0.0),
     ],
 )
-def test_the_instrument_decides_the_double_bass_setting(
+def test_the_instrument_decides_the_onset_settings(
     monkeypatch: pytest.MonkeyPatch,
     client: TestClient,
     make_token: Callable[..., str],
     instrument: str | None,
-    expected_flag: bool,
+    expected_delta: float,
+    expected_highpass: float,
 ) -> None:
-    """`analyze()`'s `double_bass` flag had no caller that ever set it.
+    """The instrument reaches the pipeline, and it decides both settings.
 
-    It turns on a high-pass filter and a lower onset threshold for the register
-    where attacks are softest — and every bass player was analysed without it,
-    in an app whose spec names double bass as its initial instrument focus.
-    This is the test that the flag is reachable at all.
+    **This asserted a boolean, and the boolean was the bug.** `analyze()` took
+    a `double_bass` flag, so `analysis_runner` computed
+    `instrument == "double_bass"` and three of the four string instruments
+    arrived as "not a bass" — sharing the threshold tuned for a violin, with
+    no way for the analysis to tell them apart. What is checked now is the
+    instrument going through and the settings it resolves to, which is the
+    thing a tuning session will change.
 
-    Cello is here deliberately: it reads bass clef and it is *not* a double
-    bass. Its low C is around 65 Hz, under the 80 Hz high-pass, so treating the
-    two alike would filter away the fundamental of the notes a cellist most
-    needs heard.
+    **Viola and cello are here deliberately, and they are not passing by
+    accident.** Both currently resolve to the violin's numbers, which is what
+    they have always had; the point of naming them is that the day either gets
+    its own row in `[onset.instrument]`, this test fails and says so rather
+    than the change landing unnoticed.
+
+    Cello also earns its place for the original reason: it reads bass clef and
+    it is *not* a double bass. Its low C is around 65 Hz, under the 80 Hz
+    high-pass, so treating the two alike would filter away the fundamental of
+    the notes a cellist most needs heard. `None` is the row written before the
+    column existed, and it must keep the reading it has always had rather than
+    be guessed into an instrument.
     """
     user_id = uuid4()
     score_id = uuid4()
@@ -718,11 +876,11 @@ def test_the_instrument_decides_the_double_bass_setting(
     _install(monkeypatch, fake)
     monkeypatch.setattr(analysis_runner, "download_audio", lambda _url: _wav_bytes())
 
-    seen: list[bool] = []
+    seen: list[str | None] = []
     real = analysis_runner.analyze
 
     def spy(audio, score, target_bpm, **kwargs):
-        seen.append(bool(kwargs.get("double_bass")))
+        seen.append(kwargs.get("instrument"))
         return real(audio, score, target_bpm, **kwargs)
 
     monkeypatch.setattr(analysis_runner, "analyze", spy)
@@ -731,7 +889,11 @@ def test_the_instrument_decides_the_double_bass_setting(
     extra = {} if instrument is None else {"instrument": instrument}
     _submit(client, token, user_id, score_id, **extra)
 
-    assert seen == [expected_flag]
+    assert seen == [instrument], "the instrument itself has to reach `analyze`"
+
+    settings = onset_settings_for(load_audio_config(), instrument)
+    assert settings.delta == pytest.approx(expected_delta)
+    assert settings.highpass_hz == pytest.approx(expected_highpass)
 
 
 def test_the_instrument_is_stored_and_read_back(
@@ -817,7 +979,10 @@ def test_a_take_that_skipped_the_rests_says_so_on_the_row(
     user_id = uuid4()
     score_id = uuid4()
     fake = FakeSupabase()
-    fake.seed("scores", [{"id": str(score_id), "user_id": str(user_id), "score_json": GOOD_SCORE_JSON}])
+    fake.seed(
+        "scores",
+        [{"id": str(score_id), "user_id": str(user_id), "score_json": GOOD_SCORE_JSON}],
+    )
     _install(monkeypatch, fake)
     monkeypatch.setattr(analysis_runner, "run_analysis", lambda _id: None)
 
@@ -840,12 +1005,16 @@ def test_a_take_that_did_not_skip_writes_no_key_at_all(
     user_id = uuid4()
     score_id = uuid4()
     fake = FakeSupabase()
-    fake.seed("scores", [{"id": str(score_id), "user_id": str(user_id), "score_json": GOOD_SCORE_JSON}])
+    fake.seed(
+        "scores",
+        [{"id": str(score_id), "user_id": str(user_id), "score_json": GOOD_SCORE_JSON}],
+    )
     _install(monkeypatch, fake)
     monkeypatch.setattr(analysis_runner, "run_analysis", lambda _id: None)
 
     assert (
-        _post_take(client, make_token(sub=user_id), user_id, score_id).status_code == 202
+        _post_take(client, make_token(sub=user_id), user_id, score_id).status_code
+        == 202
     )
     assert "skip_long_rests" not in fake.table("analyses").rows[0]
 
@@ -875,6 +1044,7 @@ def _install_insert_that_lacks_from_measure(monkeypatch, fake) -> None:
 
     def insert(payload):
         if isinstance(payload, dict) and "from_measure" in payload:
+
             class _Boom:
                 def execute(self):
                     raise RuntimeError(
@@ -955,3 +1125,131 @@ def test_a_take_from_the_start_still_works_on_a_pre_015_database(
 
     assert res.status_code == 202
     assert len(fake.table("analyses").rows) == 1
+
+
+# ---------------------------------------------------------------------------
+# What the microphone applied
+#
+# A diagnostic: the app asks for raw audio and now reports whether it got it.
+# Nothing reads it back, so the only rules are that it is stored as sent and
+# that it can never be the reason a take is refused.
+# ---------------------------------------------------------------------------
+
+
+_PROCESSED = {
+    "auto_gain_control": True,
+    "noise_suppression": None,
+    "echo_cancellation": False,
+    "sample_rate": 48000,
+    "channel_count": 1,
+    "fell_back": True,
+}
+
+
+def _fake_with_score(user_id: UUID, score_id: UUID) -> FakeSupabase:
+    fake = FakeSupabase()
+    fake.seed(
+        "scores",
+        [{"id": str(score_id), "user_id": str(user_id), "score_json": GOOD_SCORE_JSON}],
+    )
+    return fake
+
+
+def test_the_capture_report_is_stored_with_the_take(
+    monkeypatch: pytest.MonkeyPatch, client: TestClient, make_token: Callable[..., str]
+) -> None:
+    """Stored field for field — including a `None`, which is "the device did
+    not say" and must not come back as `False`."""
+    user_id = uuid4()
+    score_id = uuid4()
+    fake = _fake_with_score(user_id, score_id)
+    _install(monkeypatch, fake)
+    monkeypatch.setattr(analyses_module, "start_analysis", lambda *_: None)
+
+    res = _post_take(
+        client, make_token(sub=user_id), user_id, score_id, capture=_PROCESSED
+    )
+
+    assert res.status_code == 202, res.text
+    assert fake.table("analyses").rows[0]["capture"] == _PROCESSED
+
+
+def test_a_take_without_a_capture_report_writes_no_key(
+    monkeypatch: pytest.MonkeyPatch, client: TestClient, make_token: Callable[..., str]
+) -> None:
+    """A picked file, the native recorder and every older client report
+    nothing, and "not asked" stays distinguishable from a report."""
+    user_id = uuid4()
+    score_id = uuid4()
+    fake = _fake_with_score(user_id, score_id)
+    _install(monkeypatch, fake)
+    monkeypatch.setattr(analyses_module, "start_analysis", lambda *_: None)
+
+    res = _post_take(client, make_token(sub=user_id), user_id, score_id)
+
+    assert res.status_code == 202, res.text
+    assert "capture" not in fake.table("analyses").rows[0]
+
+
+def test_a_newer_client_reporting_more_is_not_turned_away(
+    monkeypatch: pytest.MonkeyPatch, client: TestClient, make_token: Callable[..., str]
+) -> None:
+    """The request model forbids unknown keys; the report deliberately does
+    not, because a diagnostic field this server has not heard of is not a
+    reason to refuse a take."""
+    user_id = uuid4()
+    score_id = uuid4()
+    fake = _fake_with_score(user_id, score_id)
+    _install(monkeypatch, fake)
+    monkeypatch.setattr(analyses_module, "start_analysis", lambda *_: None)
+
+    res = _post_take(
+        client,
+        make_token(sub=user_id),
+        user_id,
+        score_id,
+        capture={**_PROCESSED, "voice_isolation": True},
+    )
+
+    assert res.status_code == 202, res.text
+    assert "voice_isolation" not in fake.table("analyses").rows[0]["capture"]
+
+
+def test_a_take_is_kept_when_the_table_cannot_hold_its_capture_report(
+    monkeypatch: pytest.MonkeyPatch, client: TestClient, make_token: Callable[..., str]
+) -> None:
+    """**A diagnostic must not cost a take.** On a deployment without
+    migration 026 the insert names a column the table lacks; the take goes in
+    without the report rather than fail at submit — the opposite of
+    `from_measure`, because losing a report changes no verdict."""
+    user_id = uuid4()
+    score_id = uuid4()
+    fake = _fake_with_score(user_id, score_id)
+    _install(monkeypatch, fake)
+    monkeypatch.setattr(analyses_module, "start_analysis", lambda *_: None)
+
+    table = fake.table("analyses")
+    real_insert = table.insert
+
+    def insert(payload):
+        if isinstance(payload, dict) and "capture" in payload:
+
+            class _Boom:
+                def execute(self):
+                    raise RuntimeError(
+                        'column "capture" of relation "analyses" does not exist'
+                    )
+
+            return _Boom()
+        return real_insert(payload)
+
+    monkeypatch.setattr(table, "insert", insert)
+
+    res = _post_take(
+        client, make_token(sub=user_id), user_id, score_id, capture=_PROCESSED
+    )
+
+    assert res.status_code == 202, res.text
+    rows = fake.table("analyses").rows
+    assert len(rows) == 1
+    assert "capture" not in rows[0]

@@ -5,15 +5,14 @@ import { useState } from 'react';
 import { StyleSheet, View } from 'react-native';
 
 import {
+  BackLink,
   EmptyState,
-  MetadataRow,
   PageHeader,
   PrimaryButton,
   ScreenContainer,
-  SectionHeader,
   Text,
+  RuledHeading,
 } from '../../components/primitives';
-import { FadeIn } from '../../components/motion';
 import { VerdictSkeleton } from '../../components/skeletons';
 import { takeSource } from '../../data/sources';
 import type { MeasureVerdict, TakeResult, UserVerdict } from '../../data/types';
@@ -22,9 +21,15 @@ import { formatTakeVerdict, formatTempo } from '../../lib/tempo';
 import type { RootNavigation, RootStackParamList } from '../../navigation/types';
 import {
   describeTrendRange,
-  readMeasure,
   timedMeasureRange,
 } from '../../lib/verdict/measureReading';
+import { openingMeasure } from '../../lib/verdict/measureChart';
+import { passageLabel } from '../../lib/verdict/passage';
+import {
+  failureTitle,
+  intakeRefusal,
+  nothingUsableTitle,
+} from '../../lib/verdict/failureTitle';
 import {
   appVerdictFor,
   canCorrect,
@@ -32,7 +37,8 @@ import {
 } from '../../lib/verdict/correction';
 import { useSubmitCorrection } from '../../data/hooks/useCorrections';
 import { CorrectionPrompt, type CorrectionState } from './CorrectionPrompt';
-import { MEASURE_COLUMNS, MeasureRow } from './MeasureRow';
+import { MeasureBars } from './MeasureBars';
+import { MeasureCard } from './MeasureCard';
 import { TrendLine } from './TrendLine';
 import { TakePlayback } from './TakePlayback';
 import { loadStateFor } from '../../lib/loadState';
@@ -54,7 +60,8 @@ import { loadStateFor } from '../../lib/loadState';
 export function VerdictScreen() {
   const navigation = useNavigation<RootNavigation>();
   const { params } = useRoute<RouteProp<RootStackParamList, 'Verdict'>>();
-  const [revealed, setRevealed] = useState<number | null>(null);
+  /** The measure the chart has open; null until chosen, meaning `openingMeasure`. */
+  const [selected, setSelected] = useState<number | null>(null);
 
   /*
     Where each measure's correction has got to, keyed by measure number.
@@ -117,7 +124,7 @@ export function VerdictScreen() {
               message:
                 error instanceof Error
                   ? error.message
-                  : 'That feedback could not be sent. Try again.',
+                  : 'Couldn’t send. Try again.',
             },
           })),
       },
@@ -154,7 +161,6 @@ export function VerdictScreen() {
         <EmptyState
           fill
           title="Couldn't load this take"
-          description="It may have been removed, or the analysis never finished."
           actionLabel="Back"
           onActionPress={goBack}
         />
@@ -174,11 +180,31 @@ export function VerdictScreen() {
   // offer a retry". The recording is theirs either way and nothing about it
   // was wrong, which is the first thing to say.
   if (take.failure) {
+    /**
+     * **A file refused before decoding is not a failed analysis**, and the
+     * sentence written for one is wrong for the other. `audio_intake.py`
+     * refuses an upload for six named reasons; each has its own next move, and
+     * none of them is "your playing wasn't the problem" — the playing was
+     * never involved. `null` for every other reason, which keeps the
+     * pipeline's own failures on the copy written for them.
+     */
+    const refused = intakeRefusal(take.failure.reason);
+
     return (
       <ScreenContainer
         footer={
           <PrimaryButton
-            label={take.failure.recoverable ? 'Try again' : 'Record again'}
+            // A refused file is not something to play again: the record
+            // screen is still the destination, because that is where both
+            // "record" and "upload" live, but the label must not tell someone
+            // to perform the piece over a file that was too long.
+            label={
+              refused
+                ? 'Back to the piece'
+                : take.failure.recoverable
+                  ? 'Try again'
+                  : 'Record again'
+            }
             onPress={() =>
               navigation.replace('Record', { pieceId: take.pieceId })
             }
@@ -198,17 +224,36 @@ export function VerdictScreen() {
           title of the piece.
         */}
         <PageHeader
-          eyebrow={take.pieceTitle}
           onBack={goBack}
           backLabel="Back to the piece"
         />
         <EmptyState
           fill
-          title="This take didn't get analysed"
+          // **The finding, not the app's process.** The heading is the one
+          // thing on a centred empty state set in the display face, so it is
+          // what is read first and sometimes only — and "this take didn't get
+          // analysed" is the least useful true thing available. See
+          // `failureTitle`, which also decides that the recoverable one owns
+          // it rather than leaving ownership to the third line.
+          title={refused ? refused.title : failureTitle(take.failure)}
+          /*
+            **The heading owns it now, so the body stops repeating it.** Both
+            of these opened by restating the heading — "Something went wrong on
+            our end" over "Something went wrong on our side" — which spent the
+            first line of the explanation saying nothing new. What is left is
+            the two things a musician actually wants: it was not their playing,
+            and whether trying again is worth the time.
+
+            `tools/verdict-states.mjs` holds the sentences these two checks
+            match on, and it is one file because the last time they were two
+            the walk and the audit went out of step for a push.
+          */
           description={
-            take.failure.recoverable
-              ? 'Something went wrong on our side, not with your playing. Recording it again usually works.'
-              : "We couldn't process this recording. Your playing wasn't the problem — record it again when you have a moment."
+            refused
+              ? refused.description
+              : take.failure.recoverable
+                ? 'Not your playing. Try again.'
+                : 'Not your playing. Record it again.'
           }
         />
         {take.recordingAvailable ? (
@@ -234,12 +279,23 @@ export function VerdictScreen() {
       >
         {/* Centred for the same reason as the branch above. */}
         <PageHeader
-          eyebrow={take.pieceTitle}
           onBack={goBack}
           backLabel="Back to the piece"
         />
         {/* The pipeline's own sentence, shown verbatim. */}
-        <EmptyState fill title="Nothing to measure" description={take.headline} />
+        {/*
+          **Three outcomes shared this heading.** A completely silent take, one
+          the pipeline could not line up against the page and one that turned
+          out to be a different piece all read "Nothing to measure" — three
+          findings with three next moves under a sentence naming none of them.
+          The pipeline's own explanation underneath does distinguish them, and a
+          musician who reads the heading and stops was told nothing.
+        */}
+        <EmptyState
+          fill
+          title={nothingUsableTitle(take.status)}
+          description={take.headline}
+        />
         {take.recordingAvailable ? (
           <TakePlayback analysisId={take.id} />
         ) : null}
@@ -258,19 +314,25 @@ export function VerdictScreen() {
     covered?.last ??
     take.measures[take.measures.length - 1]?.measure ??
     take.measures.length;
+  const opening = openingMeasure(take.measures);
+  const chosen = take.measures.find((m) => m.measure === (selected ?? opening)) ?? null;
 
+  /*
+    **The redesign's verdict** (`redesign/Verdict.dc.html`, 2026-09-23): the
+    piece, the verdict as the title, one sentence, three facts on a ruled row,
+    the take as a line, every measure as one chart, and the selected measure
+    opened in a card underneath.
+
+    It replaces a list of one row per measure, which on a real piece was forty
+    rows to scroll for the three that mattered. The chart opens on the measure
+    most worth practising (`openingMeasure`), which is what the "Try bar 7
+    again" sentence used to point at in words.
+
+    One control at the top the prototype does not draw: "‹ Back to the piece".
+    A verdict opened from a piece's history in the home-screen app has no
+    browser Back and no tab bar, and "Record again" is not the way out of it.
+  */
   return (
-    /*
-      **One action, not two.** "Back to the piece" was a full-width secondary
-      button under the primary *and* the label on the chevron at the top — the
-      same words twice, one of them saying what the other already offered. It
-      cost about 65pt of a screen whose measure list was showing three rows of
-      twelve, which is the part of this screen a musician actually works from.
-
-      The two also went to different places under the same words: the chevron
-      called `goBack()`, which after a take returns to the Record screen, while
-      the button `replace`d with the piece. The chevron now does what it says.
-    */
     <ScreenContainer
       footer={
         <PrimaryButton
@@ -279,182 +341,159 @@ export function VerdictScreen() {
         />
       }
     >
-      <PageHeader
-        eyebrow={take.pieceTitle}
-        title={formatTakeVerdict(take.measures)}
-        onBack={() => navigation.navigate('PieceDetail', { pieceId: take.pieceId })}
-        backLabel="Back to the piece"
+      {/*
+        `popTo`, not `navigate`: a verdict is reached *from* the piece, and
+        `navigate` pushed a second copy of it on top of this one — whose own
+        back then came here again (see `useGoBack`).
+      */}
+      <BackLink
+        label="Back to the piece"
+        onPress={() => navigation.popTo('PieceDetail', { pieceId: take.pieceId })}
       />
-
-      {/* The pipeline's own sentence — it knows which measures drifted. */}
-      <Text variant="body" color="textSecondary" style={styles.headline}>
-        {take.headline}
+      <Text variant="screenTitle" accessibilityRole="header">
+        {take.lowConfidence ? 'Timing is uncertain' : formatTakeVerdict(take.measures)}
       </Text>
 
-      <MetadataRow
-        variant="metadataSmall"
-        items={[
-          `Target ${formatTempo(take.targetBpm, take.tempoBeatUnit)}`,
-          measureLabel(take.measures.length),
-          take.missedNotes > 0 ? noteLabel(take.missedNotes) : null,
-        ]}
-        style={styles.meta}
-      />
-
-      {take.recordingAvailable ? (
-        <TakePlayback analysisId={take.id} />
-      ) : null}
-
-      {take.lowConfidence ? (
-        <Text
-          variant="metadataSmall"
-          color="textTertiary"
-          style={styles.caveat}
-        >
-          The recording was hard to follow, so treat this as a rough read.
-          A quieter room or a closer microphone usually fixes it.
+      <Text variant="body" color="textSecondary" style={styles.headline}>
+        {take.lowConfidence
+          ? 'Hard to hear. Try a quieter room, closer to the mic.'
+          : take.headline}
+      </Text>
+      {/*
+        What the verdict cannot say: the tempo actually played, a take that
+        sped up, or the note value that behaves differently from the rest —
+        ranked per take in `services/insights.lead_finding`, and only when
+        there is one. Body weight, a continuation of the sentence above.
+      */}
+      {take.finding ? (
+        <Text variant="body" style={styles.finding}>
+          {take.finding.text}
         </Text>
       ) : null}
 
-      <SectionHeader label="Across the take" style={styles.section} />
-      {/*
-        No sentence under this one. The chart names its own axes — Target on
-        the rule, ahead and behind either side of it, measure numbers at each
-        end — so prose explaining it would only repeat what it already says.
-      */}
-      <View style={styles.chart}>
-        <TrendLine
-          trend={take.trend}
-          tolerance={take.tolerance}
-          firstMeasure={firstMeasure}
-          lastMeasure={lastMeasure}
-          // The same two numbers the axis prints — see `describeTrendRange`,
-          // which lives beside `timedMeasureRange` because they had drifted.
-          accessibilityLabel={describeTrendRange(firstMeasure, lastMeasure)}
+      {/* Three facts, ruled above and below, in the redesign's columns. */}
+      <View style={styles.facts}>
+        <Fact label="Target" value={formatTempo(take.targetBpm, take.tempoBeatUnit)} />
+        <Fact label="Passage" value={passageLabel(take.measures) ?? '—'} />
+        <Fact
+          label="Missed"
+          value={take.missedNotes > 0 ? noteLabel(take.missedNotes) : 'None'}
         />
       </View>
 
-      <SectionHeader label="Measure by measure" style={styles.section} />
-      {/*
-        Which way the bars point. Laid out on the row's own columns so the
-        arrows sit over the bar rather than over the middle of the card.
-      */}
-      <View style={styles.legend}>
-        <Text variant="metadataSmall" color="textTertiary" style={styles.legendLabel}>
-          Behind ← Target → Ahead
-        </Text>
-      </View>
-      {/*
-        **Ruled rows on the page, not a card.** Twelve rows that already divide
-        themselves with a hairline apiece do not need a box drawn round them
-        (§3 law 3) — the same call as the library's own list and the piece
-        screen's destinations. Each row owns its gutter, so a selected one still
-        tints edge to edge.
-      */}
-      <View style={styles.measures}>
-        {take.measures.map((measure, index) => (
-          <FadeIn key={measure.measure} index={index}>
-            <MeasureRow
-              measure={measure}
-              tolerance={take.tolerance}
-              revealed={revealed === measure.measure}
-              onToggle={() =>
-                setRevealed((current) =>
-                  current === measure.measure ? null : measure.measure,
-                )
-              }
-              divided={index > 0}
-              revealedExtra={
-                /*
-                  Only where the app made a claim about the playing. A bar
-                  under a `rit.`, a held fermata or an ornament was never
-                  judged, so there is nothing to agree or disagree with —
-                  `canCorrect` is the row's own `revealsFigure`, deliberately,
-                  rather than a second predicate free to drift from it.
-                */
-                canCorrect(measure) ? (
-                  <CorrectionPrompt
-                    appVerdict={appVerdictFor(measure)}
-                    state={corrections[measure.measure] ?? { kind: 'idle' }}
-                    onChoose={(choice) => correct(measure, choice)}
-                  />
-                ) : null
-              }
-            />
-          </FadeIn>
-        ))}
-      </View>
+      {take.recordingAvailable ? (
+        <View style={styles.playback}>
+          <TakePlayback analysisId={take.id} />
+        </View>
+      ) : null}
 
+      <RuledHeading label="Across the take" style={styles.ruled} />
       {/*
-        Only when some measure has a figure behind it. A take that is entirely
-        a `rit.`, or one bar of held chord, has no row that answers a tap — and
-        an instruction for an interaction the screen does not offer is the same
-        dead end as an empty state naming an action it has no route to.
+        No sentence under this one. The chart names its own axes — Target on
+        the rule, ahead and behind either side of it — so prose explaining it
+        would only repeat what it already says.
       */}
-      {take.measures.some((m) => readMeasure(m).revealsFigure) ? (
-        <Text variant="metadataSmall" color="textTertiary" style={styles.tip}>
-          Tap a measure for its timing.
-        </Text>
+      <TrendLine
+        trend={take.trend}
+        tolerance={take.tolerance}
+        firstMeasure={firstMeasure}
+        lastMeasure={lastMeasure}
+        accessibilityLabel={describeTrendRange(firstMeasure, lastMeasure)}
+      />
+
+      <RuledHeading label="Bar by bar" style={styles.ruled} />
+      <MeasureBars
+        measures={take.measures}
+        selected={chosen?.measure ?? null}
+        onSelect={setSelected}
+      />
+
+      {chosen ? (
+        <View style={styles.card}>
+          <MeasureCard
+            measure={chosen}
+            tolerance={take.tolerance}
+            correction={
+              /*
+                Only where the app made a claim about the playing. A bar under
+                a `rit.`, a held fermata or an ornament was never judged, so
+                there is nothing to agree or disagree with.
+              */
+              canCorrect(chosen) ? (
+                <CorrectionPrompt
+                  appVerdict={appVerdictFor(chosen)}
+                  state={corrections[chosen.measure] ?? { kind: 'idle' }}
+                  onChoose={(choice) => correct(chosen, choice)}
+                />
+              ) : null
+            }
+          />
+        </View>
       ) : null}
     </ScreenContainer>
   );
 }
 
-function measureLabel(count: number): string {
-  return count === 1 ? '1 measure' : `${count} measures`;
+/** One of the three facts under the verdict. */
+function Fact({ label, value }: { label: string; value: string }) {
+  return (
+    <View style={styles.fact}>
+      <Text variant="eyebrow" color="textTertiary" style={styles.factLabel}>
+        {label}
+      </Text>
+      <Text variant="body" style={styles.factValue}>
+        {value}
+      </Text>
+    </View>
+  );
 }
 
+/**
+ * A section's name over a rule — the redesign's section heading: sentence
+ * case at 13pt rather than a tracked capital eyebrow, because on this screen
+ * the sections are read in order, not scanned for.
+ */
 function noteLabel(count: number): string {
   return count === 1 ? '1 note missed' : `${count} notes missed`;
 }
 
 const styles = StyleSheet.create({
   headline: {
+    marginTop: 10,
+  },
+  finding: {
     marginTop: spacing.sm,
   },
-  meta: {
-    marginTop: spacing.md,
-  },
-  caveat: {
+  facts: {
+    flexDirection: 'row',
     marginTop: spacing.lg,
-  },
-  section: {
-    marginTop: spacing['2xl'],
-  },
-  legend: {
-    // The row's own geometry: number column, gap, bar, gap, verdict column.
-    // Padding rather than spacer views, so the legend stays one line of text.
-    paddingLeft:
-      MEASURE_COLUMNS.gutter + MEASURE_COLUMNS.number + MEASURE_COLUMNS.gap,
-    paddingRight:
-      MEASURE_COLUMNS.gutter + MEASURE_COLUMNS.verdict + MEASURE_COLUMNS.gap,
-    paddingBottom: spacing.sm,
-  },
-  legendLabel: {
-    textAlign: 'center',
-  },
-  tip: {
-    marginTop: spacing.md,
-    textAlign: 'center',
-  },
-  /**
-   * The chart, ruled rather than boxed.
-   *
-   * It was the last card on the screen and therefore the only white surface on
-   * an ivory page, which gave the summary more weight than the twelve rows of
-   * detail below it — the same data, and the part a musician works from. A rule
-   * above and below marks it off as a figure without making it a panel (§3
-   * laws 3 and 6).
-   */
-  chart: {
-    marginTop: spacing.md,
     paddingVertical: spacing.md,
     borderTopWidth: BORDER_WIDTH,
     borderBottomWidth: BORDER_WIDTH,
     borderColor: colors.border,
   },
-  measures: {
-    borderTopWidth: BORDER_WIDTH,
-    borderTopColor: colors.border,
+  fact: {
+    flex: 1,
+    minWidth: 0,
+  },
+  factLabel: {
+    letterSpacing: 0.9,
+    textTransform: 'uppercase',
+  },
+  factValue: {
+    marginTop: spacing.xs,
+    fontSize: 15,
+    lineHeight: 20,
+    fontVariant: ['tabular-nums'],
+  },
+  playback: {
+    marginTop: spacing.lg,
+  },
+  ruled: {
+    marginTop: 22,
+    marginBottom: spacing.lg,
+  },
+  card: {
+    marginTop: spacing.xl,
   },
 });

@@ -1,3 +1,4 @@
+import { Pressable, View } from 'react-native';
 import Svg, { Circle, G, Line, Path, Rect, Text as SvgText } from 'react-native-svg';
 
 import type { Articulation, Clef } from '../../data/types';
@@ -249,9 +250,9 @@ export interface StaveProps {
    * teach. Off for reading a real piece, where a letter under every note reads
    * as a beginner's crib.
    *
-   * **A caller that turns this off has to state the clef**, because nothing
-   * here draws one and the names were carrying that information — the same
-   * notehead is a different pitch in alto clef. See `engrave.ts`.
+   * **A caller that turns this off has to state the clef** — with `head`, or
+   * some other way — because the names were carrying that information: the
+   * same notehead is a different pitch in alto clef. See `engrave.ts`.
    */
   showNoteNames?: boolean;
   /**
@@ -265,6 +266,20 @@ export interface StaveProps {
    * sit on.
    */
   highlightMeasure?: number | null;
+  /**
+   * Where a running take has got to, as a bar and how far through it.
+   *
+   * **A line, where `highlightMeasure` is a wash, because they say different
+   * things.** The wash marks a bar that has been *chosen* and holds still. This
+   * moves, and a surface that slides is a surface the eye chases; a hairline
+   * is the least ink that can answer "where am I". Drawn behind the notes for
+   * the same reason the wash is: the notation stays the darkest thing.
+   *
+   * `lib/record/playhead.ts` computes it and explains the one thing this must
+   * not imply — it follows the click, not the playing, because nothing here
+   * analyses audio live.
+   */
+  playhead?: { measureNumber: number; through: number } | null;
   /**
    * Called with a bar's number when it is tapped.
    *
@@ -285,6 +300,30 @@ export interface StaveProps {
    * than snapping to a neighbour the musician did not choose.
    */
   pressableMeasures?: number[];
+  /**
+   * What tapping a bar *means*, which decides how it is announced.
+   *
+   * `select` — one bar among several and exactly one is chosen, which is a
+   * radio: "Bar 3, not checked" tells a musician where the take will start.
+   * The record screen's entry bar.
+   *
+   * `open` — every bar opens something of its own, which is a button and has
+   * no checked state to announce. The score reader, where a tap is the way
+   * into correcting that bar.
+   *
+   * Getting this wrong is as silent as omitting it: a radio that is never
+   * checked reads as a broken choice, and `aria-checked` on a plain button is
+   * ignored outright. See `ariaState.test.ts`.
+   */
+  measurePressRole?: 'select' | 'open';
+  /**
+   * How a tappable bar is named to a screen reader. Defaults to `Bar N`.
+   *
+   * The label has to say what the tap does, and only the caller knows: the
+   * same gesture chooses an entry bar on one screen and opens an editor on
+   * another.
+   */
+  measurePressLabel?: (measureNumber: number) => string;
   /**
    * Draw one page of the engraving instead of all of it.
    *
@@ -344,10 +383,11 @@ const MULTI_REST_NUMBER_SIZE = 1.5;
 /**
  * Engraved notation, wrapped onto as many systems as it takes.
  *
- * Draws what `engrave` laid out and nothing more. **No clef** — the reasoning is
- * in `engrave.ts`. With `showNoteNames` on, the names under each system carry
- * the information a clef would; with it off, the caller owes the reader that
- * information some other way.
+ * Draws what `engrave` laid out and nothing more. **No clef unless `head` asks
+ * for one** — the reasoning is in `engrave.ts`. With `showNoteNames` on, the
+ * names under each system carry the information a clef would; with them off,
+ * the caller owes the reader that information, and `head` is how the reading
+ * screens pay it.
  *
  * The names are SVG text rather than React Native text so they travel with the
  * system they belong to. A row of absolutely positioned labels worked for one
@@ -368,8 +408,11 @@ export function Stave({
   head,
   showNoteNames = true,
   highlightMeasure = null,
+  playhead = null,
   onMeasurePress,
   pressableMeasures,
+  measurePressRole = 'select',
+  measurePressLabel,
   page,
   layout: precomputed,
 }: StaveProps) {
@@ -409,7 +452,39 @@ export function Stave({
   const beamNode = lineGap * BEAM_THICKNESS_FACTOR;
   const stroke = STROKE * fitted;
 
-  return (
+  /**
+   * Where a tappable bar actually is, in the drawing's own coordinates.
+   *
+   * **These used to be `<Rect onPress>` inside the SVG, and on the web build
+   * that produced no handler at all** — the rendered element carried `x`, `y`,
+   * `width`, `height`, `fill` and nothing else, and a plain `<div>` sat over it
+   * besides. So "tap a bar to start there" had never worked in a browser, in
+   * the bar picker or anywhere else: a drawn affordance that did not do the
+   * thing it depicts, which is the failure `CLAUDE.md` §3 names.
+   *
+   * Real `Pressable`s over the drawing work on both platforms, and they carry a
+   * role and a name, which an SVG `Rect` cannot.
+   */
+  const targets =
+    onMeasurePress
+      ? drawn.flatMap((system, drawnIndex) =>
+          system.measureSpans
+            .filter(
+              (span) =>
+                !pressableMeasures || pressableMeasures.includes(span.measureNumber),
+            )
+            .map((span) => ({
+              key: `target-${firstDrawn + drawnIndex}-${span.measureNumber}`,
+              measureNumber: span.measureNumber,
+              left: span.from,
+              top: system.staffLines[0] - lineGap - lift,
+              width: span.to - span.from,
+              height: lineGap * 6,
+            })),
+        )
+      : [];
+
+  const drawing = (
     <Svg
       width={engraving.width}
       height={page ? page.height : engraving.height}
@@ -432,21 +507,63 @@ export function Stave({
             ? system.measureSpans
                 .filter((span) => span.measureNumber === highlightMeasure)
                 .map((span, index) => (
-                  <Rect
-                    key={`playhead-${index}`}
-                    x={span.from}
-                    y={system.staffLines[0] - lineGap}
-                    width={span.to - span.from}
-                    height={lineGap * 6}
-                    // **The accent, at a tint.** §3 law 5: ochre marks active
-                    // states and progress — which is exactly what a playhead
-                    // is — and must never become a surface. Low opacity is how
-                    // it can be both: a wash the eye reads as "here", not a
-                    // gold panel competing with the notes.
-                    fill={colors.accent}
-                    opacity={0.14}
-                  />
+                  <G key={`playhead-${index}`}>
+                    <Rect
+                      x={span.from}
+                      y={system.staffLines[0] - lineGap}
+                      width={span.to - span.from}
+                      height={lineGap * 6}
+                      // **The accent, at a tint.** §3 law 5: ochre marks active
+                      // states and progress — which is exactly what a playhead
+                      // is — and must never become a surface. Low opacity is
+                      // how it can be both: a wash the eye reads as "here", not
+                      // a gold panel competing with the notes.
+                      fill={colors.accent}
+                      opacity={0.14}
+                    />
+                    {/* The redesign's edge (2026-09-23): a 2pt rule down the
+                        bar's leading side, full strength, so the start reads
+                        as a place the take begins rather than a tinted area. */}
+                    <Rect
+                      x={span.from}
+                      y={system.staffLines[0] - lineGap}
+                      width={2}
+                      height={lineGap * 6}
+                      fill={colors.accent}
+                    />
+                  </G>
                 ))
+            : null}
+
+          {/* The moving mark. A `Rect` rather than a `Line` for the same
+              reason the barlines are: a one-unit stroke lands between pixels
+              and renders soft, where a filled rectangle of a known width does
+              not. */}
+          {playhead
+            ? system.measureSpans
+                .filter((span) => span.measureNumber === playhead.measureNumber)
+                .map((span, index) => {
+                  // Clamped rather than trusted: `through` is a ratio and a
+                  // caller that hands over 1.02 on the frame a bar turns
+                  // should draw at the barline, not past it into the next bar.
+                  const through = Math.min(1, Math.max(0, playhead.through));
+                  const width = lineGap * 0.28;
+                  const x = span.from + (span.to - span.from) * through;
+                  return (
+                    <Rect
+                      key={`playhead-mark-${index}`}
+                      // Centred on the position rather than starting at it, so
+                      // the mark reads as being *at* the beat instead of just
+                      // after it.
+                      x={x - width / 2}
+                      y={system.staffLines[0] - lineGap}
+                      width={width}
+                      height={lineGap * 6}
+                      fill={colors.accent}
+                      opacity={0.85}
+                    />
+                  );
+                })
             : null}
 
           {system.staffLines.map((y, index) => (
@@ -1088,33 +1205,88 @@ export function Stave({
             />
           ))}
 
-          {/* Last, so they are on top of every mark and receive the tap.
-              `transparent` rather than `none`: SVG hit-tests painted area, and
-              a fill of `none` is not painted, so it would draw nothing *and*
-              catch nothing. */}
-          {onMeasurePress
-            ? system.measureSpans
-                .filter(
-                  (span) =>
-                    !pressableMeasures ||
-                    pressableMeasures.includes(span.measureNumber),
-                )
-                .map((span) => (
-                  <Rect
-                    key={`target-${span.measureNumber}`}
-                    x={span.from}
-                    y={system.staffLines[0] - lineGap}
-                    width={span.to - span.from}
-                    height={lineGap * 6}
-                    fill="transparent"
-                    onPress={() => onMeasurePress(span.measureNumber)}
-                  />
-                ))
-            : null}
         </G>
         );
       })}
     </Svg>
+  );
+
+  if (targets.length === 0) {
+    return drawing;
+  }
+
+  return (
+    <View style={{ width: engraving.width, height: page ? page.height : engraving.height }}>
+      {drawing}
+      {targets.map((target) => (
+        <Pressable
+          key={target.key}
+          onPress={() => onMeasurePress?.(target.measureNumber)}
+          /*
+            A radio where the tap *chooses* — exactly one bar is the entry bar,
+            and choosing another unchooses this one. That is what a radio
+            means, and it is what a screen reader should say: "Bar 3, not
+            checked" rather than "Bar 3, button", which tells a musician
+            nothing about where the take will start.
+
+            A plain button where the tap *opens* something instead, with no
+            checked state to announce, because there is nothing being chosen
+            among. See `measurePressRole`.
+
+            The ARIA spelling as well as the React Native one, because
+            react-native-web drops `accessibilityState` and the web build is
+            where this is read. `ariaState.test.ts` holds the pairing.
+          */
+          /*
+            Named for the audit, which cannot infer what this is.
+            `audit-a11y.mjs` measures every interactive element against a 44pt
+            floor in both axes, and a bar target is as wide as its bar: a bar
+            of sixteenths is narrow, and widening its target would put it over
+            its neighbour, which is the worse failure — the wrong bar chosen
+            silently. The audit checks these against the floor on height and a
+            lower one on width, and says so where it does it.
+          */
+          testID="bar-target"
+          accessibilityRole={measurePressRole === 'open' ? 'button' : 'radio'}
+          accessibilityLabel={
+            measurePressLabel
+              ? measurePressLabel(target.measureNumber)
+              : `Bar ${target.measureNumber}`
+          }
+          /*
+            Written out rather than spread, so `ariaState.test.ts` can still
+            see them. That test reads source text and looks for the literal
+            `accessibilityState=`; a conditional spread hides the pair from it
+            and the element quietly leaves the check it was added to satisfy.
+            Undefined on a button, which has nothing to announce.
+          */
+          accessibilityState={
+            measurePressRole === 'open'
+              ? undefined
+              : { checked: highlightMeasure === target.measureNumber }
+          }
+          aria-checked={
+            measurePressRole === 'open'
+              ? undefined
+              : highlightMeasure === target.measureNumber
+          }
+          /*
+            No minimum size, deliberately. A bar of sixteenths is narrow and
+            widening its target would put it over its neighbour, which is a
+            worse failure than a small one: the wrong bar chosen silently.
+            Precision is the stepper's job — `StartBarPicker` says so in its
+            own comment — and this is the gesture for the bar you can see.
+          */
+          style={{
+            position: 'absolute',
+            left: target.left,
+            top: target.top,
+            width: target.width,
+            height: target.height,
+          }}
+        />
+      ))}
+    </View>
   );
 }
 

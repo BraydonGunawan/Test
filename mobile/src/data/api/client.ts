@@ -1,4 +1,5 @@
 import { getAccessToken, signOut } from '../auth/session';
+import { SessionUnreadableError } from '../auth/sessionUnreadable';
 
 /**
  * What the musician is told when the session is the problem.
@@ -19,7 +20,7 @@ const SESSION_ENDED = 'Your session has ended. Sign in again.';
  * goes one way.
  */
 export const SERVER_FAULT =
-  'The server had a problem. This is not something you did — try again in a minute.';
+  'The server had a problem. This is not something you did. Try again in a minute.';
 
 /**
  * The last resort, when the server said nothing a person could read.
@@ -37,7 +38,7 @@ export const SERVER_FAULT =
  * is where a developer should be reading them from anyway.
  */
 export const REQUEST_FAILED =
-  'Something went wrong at our end. Try again — if it keeps happening, it is not you.';
+  'Something went wrong at our end. Try again. If it keeps happening, it is not you.';
 
 /**
  * Base URL for the FastAPI backend. Override per environment with
@@ -106,7 +107,16 @@ export async function apiFetch<T>(
         getAccessToken(),
         TOKEN_TIMEOUT_MS,
         () => new ApiError(0, path, SESSION_UNREADABLE),
-      ),
+      ).catch((cause) => {
+        // A store that could not answer, rather than one that answered with
+        // nothing. Same sentence as the deadline above and the same refusal to
+        // sign anyone out: the session may be perfectly good and merely
+        // unreachable, and the branch below would end it on that evidence.
+        if (cause instanceof SessionUnreadableError) {
+          throw new ApiError(0, path, SESSION_UNREADABLE);
+        }
+        throw cause;
+      }),
     ]);
     // No token means the session is gone — expired past refresh, or signed out
     // in another tab. Sending the request anyway is what this used to do, and
@@ -452,7 +462,7 @@ async function send(path: string, init: RequestInit): Promise<Sent> {
     throw new ApiError(
       0,
       path,
-      'The server took too long to answer. It may be waking up — try again in a moment.',
+      'The server took too long to answer. It may be waking up. Try again in a moment.',
     );
   }
   throw new ApiError(

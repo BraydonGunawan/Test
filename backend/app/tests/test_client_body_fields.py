@@ -42,7 +42,7 @@ from fastapi import HTTPException
 import pytest
 
 from app.models.user import MeResponse, UpdateMeRequest, UsageResponse
-from app.routers.analyses import AnalysisResponse, CreateAnalysisRequest
+from app.routers.analyses import AnalysisResponse, CaptureReport, CreateAnalysisRequest
 from app.routers.corrections import Correction
 from app.routers.scores import (
     AttachScorePagesRequest,
@@ -63,6 +63,10 @@ BACKEND_APP = REPO / "backend" / "app"
 #: (file under `mobile/src`, TypeScript interface, the model it is sent to).
 PAIRS: tuple[tuple[str, str, type], ...] = (
     ("data/api/analyses.ts", "CreateAnalysisInput", CreateAnalysisRequest),
+    # Nested under `capture`. The model ignores unknown keys rather than
+    # forbidding them, so a misspelt field would be dropped in silence rather
+    # than refused — which is exactly why it is held here.
+    ("data/api/analyses.ts", "CaptureReportBody", CaptureReport),
     ("data/api/me.ts", "UpdateMeInput", UpdateMeRequest),
     ("data/api/scores.ts", "TranscribedScoreInput", CreateScoreRequest),
     ("data/api/scores.ts", "HandEnteredScoreInput", CreateScoreRequest),
@@ -91,6 +95,34 @@ NO_CLIENT_INTERFACE: dict[str, str] = {
         "type is `CorrectionInput`, which is paired above — and the wrapper "
         "itself is asserted separately, because one literal key is exactly "
         "the sort of thing that gets renamed."
+    ),
+    # The teacher tier's three request bodies. All five of its paths are in
+    # `test_client_reachability.NOT_WIRED` for the same reason: every screen
+    # that would call them is user-facing and §2 reserves that to the owner,
+    # and a data-layer module with no screen behind it would trip
+    # `check-dead-exports.py`. A field check against nothing would pass for
+    # ever and say nothing — which is the argument `CalibrationRequest` above
+    # already makes. Delete these three when the screens land; the test below
+    # will say so.
+    "CreateAssignmentRequest": (
+        "POST /v1/assignments has no client — no studio or assignment screen "
+        "exists. See `NOT_WIRED`."
+    ),
+    "SubmitAssignmentRequest": (
+        "POST /v1/assignments/{id}/submit has no client — the verdict screen "
+        "has no 'send to my teacher' action yet. See `NOT_WIRED`."
+    ),
+    "ReviewAssignmentRequest": (
+        "POST /v1/assignments/{id}/review has no client — there is no review "
+        "screen. See `NOT_WIRED`."
+    ),
+    "CreateStudioRequest": (
+        "POST /v1/studios has no client — no studio-creation screen. See "
+        "`NOT_WIRED`."
+    ),
+    "JoinStudioRequest": (
+        "POST /v1/studios/join has no client — no invite-code entry screen. "
+        "See `NOT_WIRED`."
     ),
 }
 
@@ -406,6 +438,9 @@ def _tier_limit_detail() -> dict[str, object]:
             return self
 
         def eq(self, *_a, **_k):
+            return self
+
+        def in_(self, *_a, **_k):
             return self
 
         def gte(self, *_a, **_k):

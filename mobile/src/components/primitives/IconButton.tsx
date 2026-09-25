@@ -2,6 +2,7 @@ import type { LucideIcon } from '../icons';
 import { StyleSheet, View, type StyleProp, type ViewStyle } from 'react-native';
 
 import {
+  BORDER_WIDTH,
   colors,
   disabledOpacity,
   ICON_SIZE,
@@ -9,8 +10,8 @@ import {
   MIN_TOUCH_TARGET,
   radii,
 } from '../../design';
+import { impact, ImpactFeedbackStyle } from '../../lib/haptics';
 import { PressableScale } from '../motion/PressableScale';
-import { GlassSurface } from './GlassSurface';
 
 export interface IconButtonProps {
   icon: LucideIcon;
@@ -19,19 +20,21 @@ export interface IconButtonProps {
   onPress: () => void;
   disabled?: boolean;
   /**
-   * Which ground this sits on.
+   * `onDark` for a control over a photograph or another dark ground.
    *
-   * `auto` follows the appearance, which is right everywhere the control is on
-   * the page. `onDark` is for a surface that is dark in *both* appearances — a
-   * full-bleed photograph or the camera viewfinder — where `textPrimary` is
-   * ink in light mode and the glyph disappears. Same distinction, and the same
-   * tokens, as `colors.darkBg`/`onDark`.
-   *
-   * A prop rather than a second component, because the glass material, the
-   * target size and the press behaviour are identical and two copies of those
-   * is how the second one stops being updated.
+   * It picks the glyph colour and, since design law 6 took the glass away
+   * from buttons, the fill and edge too: an ivory disc over the Today
+   * photograph is a hole in the picture, where a wash of light still reads
+   * as a control.
    */
   tone?: 'auto' | 'onDark';
+  /**
+   * `bare` draws the glyph alone, as the redesign's headers do (Today's "+",
+   * Library's search and "+"): the header is a row of type, and a disc there
+   * is a container doing work the glyph already does. It still answers the
+   * finger — the whole 44pt square takes the press and dims under it.
+   */
+  variant?: 'disc' | 'bare';
   style?: StyleProp<ViewStyle>;
 }
 
@@ -51,6 +54,7 @@ export function IconButton({
   onPress,
   disabled = false,
   tone = 'auto',
+  variant = 'disc',
   style,
 }: IconButtonProps) {
   const glyph =
@@ -63,7 +67,14 @@ export function IconButton({
         : colors.textPrimary;
   return (
     <PressableScale
-      onPress={onPress}
+      onPress={() => {
+        // Back, close, add, transport. These are the controls pressed most
+        // often in the app and they were the ones with no tick at all, while
+        // the tab bar and the primary button both had one — so the weight of
+        // the feedback depended on which control you happened to touch.
+        impact(ImpactFeedbackStyle.Light);
+        onPress();
+      }}
       disabled={disabled}
       accessibilityRole="button"
       accessibilityLabel={label}
@@ -71,7 +82,7 @@ export function IconButton({
       activeScale={0.92}
       style={({ pressed }) => [
         styles.button,
-        pressed && !disabled && styles.pressed,
+        pressed && !disabled && (variant === 'bare' ? styles.barePressed : styles.pressed),
         disabled && styles.disabled,
         style,
       ]}
@@ -86,10 +97,23 @@ export function IconButton({
         The sweep cannot see it — it composites glass correctly but only visits
         elements with text in them, and an icon is a stroke.
       */}
-      <GlassSurface radius={MIN_TOUCH_TARGET / 2} tone={tone} style={styles.fill} />
+      {/*
+        **Always plain now.** This chose between a glass capsule and a bordered
+        circle, and glass was the default. Design law 6 keeps the material for
+        the bottom bar alone, so the choice is gone rather than re-defaulted —
+        a prop with one value is a prop that invites the other one back.
+      */}
+      {variant === 'disc' ? (
+        <View style={[styles.fill, styles.plain, tone === 'onDark' && styles.plainOnDark]} />
+      ) : null}
       <View style={styles.glyph}>
+        {/*
+          A disc's glyph is `md`, 45% of the disc. A bare glyph stands alone
+          in a header beside a 34pt title, where `md` read as small ("the add
+          symbol is kind of small"), so it takes `lg`.
+        */}
         <Icon
-          size={ICON_SIZE.md}
+          size={variant === 'bare' ? ICON_SIZE.lg : ICON_SIZE.md}
           strokeWidth={ICON_STROKE_WIDTH}
           color={glyph}
         />
@@ -100,6 +124,19 @@ export function IconButton({
 
 const styles = StyleSheet.create({
   fill: { position: 'absolute', top: 0, right: 0, bottom: 0, left: 0 },
+  /** The edge the glass used to draw, without the material behind it. */
+  plain: {
+    borderRadius: MIN_TOUCH_TARGET / 2,
+    borderWidth: BORDER_WIDTH,
+    borderColor: colors.borderStrong,
+    backgroundColor: colors.surface,
+  },
+  plainOnDark: {
+    // Over the Today photograph. A white disc would be a hole in the picture;
+    // a wash of light with a soft edge is still visibly a control.
+    backgroundColor: colors.onDarkFill,
+    borderColor: colors.onDarkMuted,
+  },
   /*
     **Above the glass.** `GlassSurface` fills the control absolutely, and a
     positioned element paints over its non-positioned siblings whatever the DOM
@@ -121,6 +158,10 @@ const styles = StyleSheet.create({
   */
   pressed: {
     opacity: 0.86,
+  },
+  /** No disc to carry the press, so the glyph itself dims further. */
+  barePressed: {
+    opacity: 0.5,
   },
   disabled: {
     opacity: disabledOpacity,

@@ -3,6 +3,12 @@ import { useSyncExternalStore } from 'react';
 
 import type { Instrument, MetronomeMode } from './types';
 import { isInstrument } from './instruments';
+import {
+  FOUND_VIA_CHOICES,
+  ROLE_CHOICES,
+  type FoundVia,
+  type PracticeRole,
+} from '../lib/onboardingSteps';
 
 export interface Preferences {
   /**
@@ -36,6 +42,23 @@ export interface Preferences {
    * hardware, not to a score or an account.
    */
   practiceSetupSeen: boolean;
+  /**
+   * Whether the last take recorded on this device had any sound in it.
+   *
+   * `null` until one has been recorded, which is not the same as `false`: the
+   * pre-flight says nothing at all before a first take, and warns after a
+   * silent one. `lib/audio/level.ts` already refuses an all-zero take before it
+   * is uploaded; this remembers that it did, so the next take can be warned
+   * rather than the musician discovering it twice.
+   */
+  lastTakeHadSound: boolean | null;
+  /**
+   * Onboarding's "Learning, or teaching?", kept on the device: the API cannot
+   * set a role yet (`lib/onboardingSteps` — `PracticeRole`). Null until asked.
+   */
+  practiceRole: PracticeRole | null;
+  /** Onboarding's "How did you find us?", kept on the device. Null when skipped. */
+  foundVia: FoundVia | null;
 }
 
 const DEFAULTS: Preferences = {
@@ -44,6 +67,9 @@ const DEFAULTS: Preferences = {
   haptics: true,
   reduceMotion: false,
   practiceSetupSeen: false,
+  lastTakeHadSound: null,
+  practiceRole: null,
+  foundVia: null,
 };
 
 const STORAGE_KEY = 'intempo.preferences.v1';
@@ -128,6 +154,16 @@ export async function hydratePreferences(): Promise<void> {
         typeof saved.practiceSetupSeen === 'boolean'
           ? saved.practiceSetupSeen
           : DEFAULTS.practiceSetupSeen,
+      lastTakeHadSound:
+        typeof saved.lastTakeHadSound === 'boolean'
+          ? saved.lastTakeHadSound
+          : DEFAULTS.lastTakeHadSound,
+      practiceRole: ROLE_CHOICES.some((choice) => choice.value === saved.practiceRole)
+        ? (saved.practiceRole as PracticeRole)
+        : DEFAULTS.practiceRole,
+      foundVia: FOUND_VIA_CHOICES.some((choice) => choice.value === saved.foundVia)
+        ? (saved.foundVia as FoundVia)
+        : DEFAULTS.foundVia,
     };
     listeners.forEach((listener) => listener());
   } catch {
@@ -205,7 +241,18 @@ export const preferences = {
     commit({ ...current, reduceMotion });
   },
 
+  setLastTakeHadSound(lastTakeHadSound: boolean): void {
+    commit({ ...current, lastTakeHadSound });
+  },
   setPracticeSetupSeen(practiceSetupSeen: boolean): void {
     commit({ ...current, practiceSetupSeen });
+  },
+
+  setPracticeRole(practiceRole: PracticeRole): void {
+    commit({ ...current, practiceRole });
+  },
+
+  setFoundVia(foundVia: FoundVia | null): void {
+    commit({ ...current, foundVia });
   },
 };

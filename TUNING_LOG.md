@@ -6,6 +6,816 @@ value, regression results across all six fixture clips, and rationale.
 
 ---
 
+## 2026-09-23 — A take nobody played is refused, by its pitch
+
+**All synthetic, like everything above.** The owner asked what happens when
+there is talking in the room, when nothing is played, or when a bow knocks the
+stand. Measured before this change, through the real `analyze()`:
+
+    what was recorded (nothing played)    before
+    a metronome clicking in an empty room  ok, "Steady all the way through", q 1.00
+    talking, against a bass page           ok, "You dragged bars 2–8 by 1 BPM", q 0.47
+    an empty room                          refused, "Same notes, different times…"
+    one to three knocks on a stand         refused, "Only 3 of 32 notes came through. Move the mic closer."
+
+The onset detector is amplitude-invariant by design, so every one of those is a
+run of notes to it. New: `services/pitch_evidence.py` asks what pitch held after
+each attack, and `analysis.nothing_played` refuses a take as `not_played` —
+"We didn't hear you play" / "Try again closer to your instrument." — when the
+page's pitches were not heard and the sound was not an instrument's.
+
+### New thresholds (`[pitch]`, none existed)
+
+    steady             0.6   one class leads this share of a window's frames
+    min_share          0.2   ...and holds this share of its energy
+    top                2     a written class is heard if among the two strongest
+    min_relative       0.5   ...and at least half as strong as the strongest
+    low_register_midi  45    a page whose middle is below A2 is heard via CQT
+    low_instruments    [double_bass]  ...and so is any take on these
+    not_played_page    0.25  at or above: the page was heard, never "not played"
+    chance             0.15  ...and more confirmed notes than luck would give at
+    significance       0.05    this rate per note, one-sided binomial
+    not_played_tonal   0.3   below: nothing held a pitch
+    one_pitch          0.9   one pitch every time, on a page with several
+                             (the page's classes counted over the whole page)
+    played_tonal       0.8   below, with quality under warn_quality: talking
+
+### Regression — the six clips
+
+Byte-identical `AnalysisResult` JSON on all six against `main` before this
+commit, compared with `cmp`:
+
+    clip                  status  quality  direction  onsets   tonal  page
+    01_detache_clean      ok      0.999    on         32       1.00   1.00
+    02_detache_rushing    ok      0.999    rush       32       1.00   1.00
+    03_detache_dragging   ok      0.999    drag       32       1.00   1.00
+    04_slurred            ok      0.998    on          8       1.00   1.00
+    05_open_e_long        ok      1.000    on          1       1.00   1.00
+    06_pizzicato          ok      0.999    on         16       1.00   1.00
+
+### What it separates (final settings)
+
+Bowed takes are 40 harmonics at 1/k with vibrato, a bow scratch and a 50 ms
+ring after the bow lifts; talking is voiced syllables at 3–6 a second with
+gliding pitch plus two short voice clips from LibreOffice's sound gallery;
+clicks are 30 ms decaying sines (1.5 kHz) or noise bursts; the "long beep" is
+100 ms of A5.
+
+    played                                   tonal  page   status
+    violin G-major scale, page right         0.97   1.00   ok
+    ... page a third off (a misread clef)    0.97   0.00   ok
+    sixteenths at 120, page a third off      0.97   0.00   ok
+    spiccato sixteenths at 160               0.97   1.00   ok
+    bass scale from open E1, page right      1.00   1.00   ok
+    bass under talking at 0 dB               0.97   0.94   ok (verdict skewed — see below)
+    violin under a click leaking at -10 dB   0.97   1.00   ok
+    violin with four knocks through it       0.97   1.00   ok
+
+    nothing played                           tonal  page   status
+    empty room                               0.00   0.00   not_played
+    beep / woodblock metronome               0.00   0.00   not_played
+    talking (bass page / violin page)        0.71 / 0.23  0.06 / 0.00   not_played
+    knocks / stand tings / glasses           0.60–1.00  0.00–0.25  not_played (one pitch: 1.00)
+    100 ms beep, page of several pitches     1.00   0.19   not_played (one pitch)
+    four notes of a different piece          1.00   —      alignment_failed, as before (one pitch 0.33)
+
+**What forced each piece of the design:**
+
+- **Page share alone** would call a real take against a misread page silence
+  (0.00 against a page a third off). Hence every "not played" rule requires
+  the page's pitches to be at chance (below 0.25) *and* something else.
+- **A 36-bin CQT chroma**, tried first, smeared spiccato sixteenths into each
+  other (tonal 0.06, page 0.03 — correct page, called not played). **A 93 ms
+  STFT chroma** fixed that and failed the bass's bottom octave (0.35 on a scale
+  from open E). So the page's register chooses: CQT below A2, STFT above.
+- **Rank alone** confirmed notes by chance against a pure tone: a 1.5 kHz beep
+  "held" 0.31 of a G major page, because the second-strongest class is noise.
+  Hence `min_relative`.
+- **The page's register alone** chose the STFT for a bass take against a page
+  that reads as treble — a bass part scanned in the wrong clef — and the take
+  held a pitch after 0.00 of attacks. Hence `low_instruments`.
+- **A share over a handful of notes** is chance: three glass clinks against a
+  bass page "held" 2 of 8 matched notes, 0.25 — one in three by luck. A flat
+  minimum of three notes fixed that and broke a player who stopped after two
+  notes, both held (one in fifty). Hence a binomial test, `chance` and
+  `significance`.
+- **"Hardly any attacks" as a rule** caught knocks and rings, and also a
+  musician who played four notes of a different piece — who should be told it
+  is the wrong piece. What separates them is that a stand, a glass or a knock
+  is one object struck again: one pitch every time (1.00), where four notes of
+  music are several (0.33). The rule was dropped; the one-pitch rule does its
+  work, once the page's pitches are counted over the page rather than over the
+  one or two notes a knock happens to match.
+
+### Known limits, measured
+
+- **A page of one repeated pitch** cannot use the one-pitch rule: a pitched
+  beep against it is a verdict ("Steady", q 1.00), and knocks or a glass keep
+  the older refusal ("Only 3 of 32 notes came through"). Indistinguishable
+  there from a real open-string take against a misread page, which must not
+  be refused.
+- **Notes too fast for the detector** — sixteenths at 180–200 BPM and 32nds at
+  100–132 (57–83 ms), where it found 4–19 of their attacks — were refused
+  before and are refused now, but as "not played", which they were not.
+- **Talking that holds each syllable steady** (a stand-in voice measured 0.94
+  tonal) is not caught by pitch; the alignment still refuses it (quality 0.22),
+  with the older sentence. No talking-only take reached a verdict.
+- **Talking under a real take still skews its timing** — the violin under
+  talking at -20 dB: "You dragged bars 6–7 by 8 BPM", q 0.47. Tried and not
+  shipped: dropping matched notes whose attack did not carry the written
+  pitch. Across eight talking seeds, the notes it flagged were not the notes
+  that were mistimed; on a sustained line the written pitch is sounding
+  wherever a syllable lands. That needs pitch-aware onset detection, not a
+  check afterwards.
+
+## 2026-09-22 — An audit of what the analysis gets wrong, and eight fixes
+
+**Every number below is from synthetic takes.** The six corpus clips are still
+unrecorded (`fixtures/audio/README.md`), so nothing here is tuned against a real
+instrument in a real room. What these changes do is remove readings that were
+wrong *by construction* — arithmetic, clocks, a matcher tie — which no
+recording would have made right. Each repro below ran against the commit before
+this one and against this one.
+
+### Regression — the six clips
+
+    clip                    quality (before -> after)   status   direction   notes
+    01_detache_clean          0.988 -> 0.999              ok        on         32
+    02_detache_rushing        0.988 -> 0.999              ok        rush       32
+    03_detache_dragging       0.988 -> 0.999              ok        drag       32
+    04_slurred                0.990 -> 0.998              ok        on          8
+    05_open_e_long            1.000 -> 1.000              ok        on          1
+    06_pizzicato              0.990 -> 0.999              ok        on         16
+
+Status, direction and note count identical on every clip. Quality rises from
+onset placement (below). **The rushing clip's verdict changed and it is the
+point of the first fix:** before, "You rushed across measures 2–8 by an average
+of **9 BPM**"; after, "You rushed across measures 2–8." That clip drifts 8 ms a
+beat at 60 BPM, which is **60.5 BPM** — half a BPM fast, which rounds to no
+figure. The 9 was a position read as a tempo. Dragging: the same.
+
+Full backend suite: 2568 passed, 2 skipped, 2 xfailed (was 2525 passed; the
+difference is the new tests).
+
+### 1. The verdict's "BPM" figure is a tempo now
+
+`target_bpm × mean(|delta_pct|) / 100` → the pace across the run: the slope of
+the drift against written time over the run and the note before it
+(`classification.run_tempo_difference`). No figure when it rounds to zero or
+points the other way from the verb.
+
+    played (target 60)   before                     after
+    63 steady            "by an average of 48 BPM"  "by an average of 3 BPM"
+    61.5 steady          25                         1
+    57 steady            52                         3
+
+### 2. The origin is several notes, not the first one
+
+`pulse_anchors` read each stretch's level from one note. Now: the median of the
+first `LEVEL_NOTES` = 6 usable notes, each projected to the stretch's start
+along a Theil–Sen pace over `PACE_NOTES` = 8 notes. Perfect take at 120 BPM with
+only the first note 40 ms late: before, 27 of 32 notes `slight` and "You rushed
+across measures 1–4 by an average of 9 BPM"; after, "Steady tempo".
+
+`PACE_NOTES` sweep, level error at the start of a steadily accelerating take
+(the late-first-note and jitter cases read identically at every value):
+
+    PACE_NOTES     8     12     16     64
+    level error   25 ms  53 ms  78 ms  102 ms
+
+A median of consecutive intervals was tried first and was worse than one note:
+it snaps to one side of the frame grid's 21/22-frame alternation, a 2.5% pace
+error, and a steady player was told they drifted on 34 of 40 seeds.
+
+### 3. A drift needs four notes, or two far out
+
+`MIN_VERDICT_RUN` = 4 consecutive same-direction notes, or 2 all past the
+middle band. No drift, each note independently jittered, 40 seeds at 120 BPM:
+
+    jitter sd          8 ms    12 ms    18 ms
+    told they drifted  2 -> 0  13 -> 1  30 -> 3
+
+**The one to revisit with real recordings**: it was set against simulated
+spread, and how a real player's timing wanders is what a recording knows.
+
+### 4–5. Readings: slurs, repeats, restarts
+
+See `DECISIONS.md`. Before → after, every note on time:
+
+    legato slurs, slurred notes heard            0.376 refused  -> 0.996 ok
+    legato slurs, 3% fast                        "dragged by 31 BPM" -> "rushed by 2 BPM"
+    random half of slurred notes heard (12 seeds) 0/12 clean    -> 12/12
+    printed repeat not taken                     0.000 refused  -> 0.998 ok
+    stop in bar 6, restart from bar 5            0.134 refused  -> 0.997 ok
+    stop in bar 5, restart from bar 3            0.000 refused  -> 0.997 ok
+
+The mixed slur case needed three matcher changes, each measured on it:
+intervals measured back across unheard optional notes (0.512, two bow changes
+missed → no misses), the path's cost of crossing an optional note capped at
+the position cap (one detection swept six slurred notes and past a bow change →
+fixed), and the set tempo and the take's span tried as paces when the page has
+optional notes (median gap 2.6× the written one, ratio clamped at 0.6 → 12/12).
+
+### 6. `highpass_hz` changes no onset — declared, not moved
+
+Envelope correlation, bowed bass with a 58 Hz room mode, with and without:
+
+    waveform high-pass 80 Hz              0.9999   onsets identical
+    cutoff as the lowest mel band, 80 Hz  0.9999 dry, 0.9993 in a 0.9 s room
+    50 Hz notes, bands from 150 Hz        8/8 still found (leakage)
+    45–60 Hz boom at 5x note peak         not detected with no filter at all
+
+The band floor was built, measured and reverted. `config.toml` says so beside
+the knob.
+
+### 7. Onsets placed on a 2.9 ms grid
+
+`audio.refine_onset_times`. Bowed notes, 90 BPM, rise 5–120 ms:
+
+                           spread across rise    spread within one
+    violin, dry            34.8 -> 12.6 ms        6.9 ->  1.4 ms
+    violin, 0.8 s room     29.0 -> 13.5 ms        8.1 ->  2.1 ms
+    bass, dry              19.3 ->  6.3 ms        8.7 ->  4.0 ms
+    bass, 0.8 s room       50.3 -> 32.2 ms       11.0 -> 12.7 ms
+
+**And it exposed a matcher tie the frame grid had been breaking by luck.**
+After a bar held exactly one beat long, seven notes of a later bar of eighths
+paired two ahead; the correct path cost 4.057 and the slid one 3.969. New knob,
+`STEP_PENALTY_CAPS` (a sideways DTW step, in position caps), swept on the
+varied page's five attribution cases:
+
+    STEP_PENALTY_CAPS   0    1    1.5   2    3    4    6
+    held bar wrong      7    7    0     0    0    0    0
+    hurried bar wrong   10   0    0     0    0    0    0
+    clean/drop/add      0    0    0     0    0    0    0
+
+Three: the middle of the flat region. **Two readings changed with it, and both
+were wrong before:**
+
+- An unmarked `rit.` (60 → 45 BPM) was read "low confidence, dragged across
+  5–8" with **25 of its 32 notes paired to the wrong written note** — the path
+  slid through the slowing bars to shrink the residuals. Paired honestly, a
+  steady-tempo alignment cannot explain it: refused at 0.324, "check the tempo".
+- Straight eighths played 2:1 swung were refused at 0.100 — by the same slide.
+  Paired one to one they score 0.677 and are analysed, the side of the line
+  `test_long_takes.py` already put 3:1 swing on deliberately.
+
+The penalty also let the trim search drop four real notes to turn an even take
+into a "passage" scoring 1.000 with bars misnamed; a trimmed candidate may no
+longer switch into passage mode the untrimmed take was not in.
+
+### 8. Calibration
+
+Window sized from `bpm_max` instead of left at the ±464 ms cap; typical gap
+instead of median. Bowed notes:
+
+    played   120     135            150    180    208
+    before   117.5   out_of_range   49.7   60.1   103.4
+    after    120.0   135.0          149.9  179.8  207.7
+
+(No client calls `/v1/calibration` today.)
+
+### And a bug found on the way: the second look searched the wrong clock
+
+`_recover_missed_onsets` predicted on the take's clock and searched the
+recording's, so a lead-in moved every search by its own length. On the room
+take with a 2 s lead-in its recoveries sat 0.2–0.4 s from any note on the
+page. With the clock fixed it then "recovered" a dropped note from room tone,
+so it now also requires the recording to be sounding there:
+
+    [onset.recovery] min_level_db   (new)   10.0
+
+Room tone sits at the take's floor (5th percentile of frame RMS); the quiet
+notes it exists for are 30+ dB above it. Ten is a margin in that gap.
+
+### What this does NOT do
+
+Nothing here was checked by ear or against a real instrument. `MIN_VERDICT_RUN`,
+`[onset.recovery] min_level_db` and the restart search's reach
+(`RESTART_BARS_BACK` = 8) are the values a session with the corpus should look
+at first.
+
+## 2026-09-22 — Per-instrument onset settings, seeded at today's values
+
+**No threshold changed.** The six clips are **identical** — quality, status,
+direction and per-note count, clip by clip. This is a restructuring, logged
+here because it touches `[onset]` and because it is the thing that has to exist
+before any of the tuning below can be done at all.
+
+### What was wrong
+
+The analysis could tell a double bass from "everything else" and nothing
+finer. `analysis_runner` collapsed the instrument to a boolean before calling
+`analyze()`, so violin, viola and cello shared the path whose `delta = 0.07`
+was chosen for a violin:
+
+    instrument     high-pass   delta      open strings
+    violin              none    0.07      G3 196 · D4 294 · A4 440 · E5 659
+    viola               none    0.07      C3 131 · G3 196 · D4 294 · A4 440
+    cello               none    0.07      C2  65 · G2  98 · D3 147 · A3 220
+    double bass        80 Hz    0.05      E1  41 · A1  55 · D2  73 · G2  98
+
+A cello's lowest fundamental sits below the cutoff only the bass was given, and
+its attack envelope has far more in common with a bass than with a violin. None
+of that could be acted on, because the analysis was never told.
+
+### The change
+
+`[onset.instrument.<name>]` per instrument, resolved once by
+`audio.onset_settings_for`. Seeded with exactly the values each instrument was
+already getting, so violin, viola and cello are identical rows today. That is
+deliberate and it is not a claim that they should be.
+
+### Regression — the six clips
+
+    clip                    quality (before -> after)   status   direction   notes
+    01_detache_clean          0.988 -> 0.988              ok        on         32
+    02_detache_rushing        0.988 -> 0.988              ok        rush       32
+    03_detache_dragging       0.988 -> 0.988              ok        drag       32
+    04_slurred                0.990 -> 0.990              ok        on          8
+    05_open_e_long            1.000 -> 1.000              ok        on          1
+    06_pizzicato              0.990 -> 0.990              ok        on         16
+
+Identical, by construction: every instrument resolves to the number it
+resolved to before, and the corpus is all one instrument anyway.
+
+Full backend suite: 2523 passed.
+
+### What this does NOT do, and what it is owed
+
+**It does not improve any instrument's reading.** Viola and cello are still
+read with a violin's threshold and no high-pass. Whether either should have its
+own is precisely the question this repository cannot answer yet:
+`fixtures/audio/README.md` records that none of the six clips is recorded, and
+"only a real instrument in a real room can answer that". Values invented for a
+cello here would be the failure that file exists to prevent.
+
+**What the corpus now needs is four times over.** The six clips were specified
+for one instrument. Splitting `[onset.instrument]` apart honestly needs the
+same passage recorded on each instrument that is going to get its own row —
+same room, same mic placement, per the README's own rule about not tuning
+against the room.
+
+**A cello is the first one worth recording.** It is the instrument furthest
+from the settings it currently gets: bass clef, a 65 Hz open C under an 80 Hz
+cutoff it does not receive, and a bowed attack closer to a bass's than to a
+violin's.
+
+---
+
+## 2026-09-21 — One attack reported twice is not two notes
+
+**No threshold changed, and nothing was added to `config.toml`.** The floor
+this introduces is derived from two constants that already exist. The six clips
+are **identical** — quality, status, direction and per-note count, clip by clip.
+
+### The defect
+
+The owner played the **first half** of a 25-bar part, starting at bar 1. The
+run reported `onsets=77/75`: more attacks than the whole page writes, from half
+of it. It was refused with "check you're on the right piece".
+
+Two things went wrong together, and the second is the one worth recording.
+`subsequence` is the machinery for a take covering part of a page, and it is
+gated on two tests:
+
+    detected.size < expected.size          77 < 75   -> False   (vetoes)
+    take_span * MAX_TEMPO_RATIO < page_span  49.5 < 58.2 -> True  (correct)
+
+The span test was right. The count test vetoed it, because over-detection had
+pushed ~43 played notes to 77 reported ones. So the match fell back to the
+corner-anchored path, which stretches a half-take across the whole page, and
+every residual was enormous.
+
+**The diagnosis before this one was wrong**, and it is worth saying so: the
+same numbers — 29.1 s of take against a 58.2 s page — were read as a take of
+the whole piece played at twice the tempo. A half-take at the right tempo and a
+whole take at 2x are the same ratio, and `MAX_TEMPO_RATIO`'s own comment names
+2.0 as exactly the number it cannot resolve. The owner said which it was.
+
+### The change
+
+Drop detections too close together to be two of *this page's* notes, after
+detection and before alignment.
+
+**The floor is derived, not chosen.** `closest_expected_gap` is the nearest two
+notes the page prints; `MAX_TEMPO_RATIO` is the fastest the matcher will
+believe a performance of it. Their quotient is the closest two of this page's
+notes can honestly arrive. On the page in question: 294 ms / 1.7 = **173 ms**.
+
+`wait_ms` in `[onset]` stays at 60 ms. It is a fact about how fast a string can
+be re-attacked and it does not know what is on the stand; this is the page's
+floor. They are different claims and both are wanted.
+
+Measured on that page, a take of its first 43 notes:
+
+    doubled attacks   onsets   as shipped   collapsed
+                  0       43        0.974       0.974
+                 10       53        0.607       0.974
+                 20       63        0.536       0.974
+                 34       77        0.000       0.974
+
+### Two things it must not do, and the guards for them
+
+**An ornamented page is left alone entirely.** An acciaccatura sits a fraction
+of a beat before the note it decorates — inside any floor derived from the
+required notes — so the pair would be collapsed and the attack kept would be
+the *grace's*. The main note is the required one, and handing it a timestamp
+60 ms early is a timing error invented on a note that was played correctly.
+
+**The opening pair is left to `align_take`.** Found by
+`test_a_bow_settling_before_the_first_note_no_longer_writes_the_verdict[0.5]`,
+which this broke: a bow settling 0.5 s before the first note is, in times
+alone, indistinguishable from that note being reported twice, and the two want
+opposite repairs — here the *second* sound is the music. At 60 BPM the floor is
+588 ms, so the scrape swallowed the first note and the take read as half a beat
+early. `align_take` already decides the origin with a trim search that pays for
+what it discards, and it is better informed than this rule.
+
+The cost of that second guard is honest: one doubled attack survives at the
+origin, and across takes of 15 to 18 notes the result lands between 0.478 and
+0.967 rather than at 0.974. The claim the test makes is the stable one — the
+take stops being **refused** and gets a verdict against the passage it played.
+
+### Regression — the six clips
+
+Old rule against new, in one process, same decoded audio:
+
+    clip                    quality (off -> on)   status   direction   notes
+    01_detache_clean          0.988 -> 0.988        ok        on         32
+    02_detache_rushing        0.988 -> 0.988        ok        rush       32
+    03_detache_dragging       0.988 -> 0.988        ok        drag       32
+    04_slurred                0.990 -> 0.990        ok        on          8
+    05_open_e_long            1.000 -> 1.000        ok        on          1
+    06_pizzicato              0.990 -> 0.990        ok        on         16
+
+**Identical on all six.** Expected rather than lucky: the corpus is a
+synthesised click track with no doubled attacks in it, so there is nothing here
+for this to remove. The corpus proves no regression and cannot prove the fix.
+
+Full backend suite: 2513 passed. The three new tests fail against a stubbed-out
+`collapse_double_attacks`, checked.
+
+### Still owed
+
+The recording that prompted this was never replayed — the session proxy refuses
+both the API host and storage, and the buckets are private. So the trigger is
+reproduced from the production log's own numbers and from synthetic takes built
+on the real score, not from the audio. **Whether the owner's take actually had
+34 doubled attacks is unknown**; what is known is that it reported 77 onsets
+for a half-take, and that a page-derived floor is the principled repair for
+that shape. The next real take is the test.
+
+---
+
+## 2026-09-21 — The steady tempo comes out before the hesitation detector
+
+**No threshold changed.** `broken_quality` is still 0.40, `warn_quality` still
+0.70, `[tolerance.pulse]` untouched. What changed is the *order* of two steps
+inside `_residuals`, and the six clips are **identical** — quality, status,
+direction and per-note count, clip by clip.
+
+### The defect
+
+Eleven consecutive takes in production, from 2026-09-12 to 2026-09-20, every
+one refused. **None has ever produced a verdict.** All eleven are
+`alignment_failed` with `alignment_quality = 0`, and the three still inside the
+host's log retention name the cause:
+
+    refused, quality=0.000 (timing=0.000 coverage=0.720) onsets=77/75 take_span=29.1s page_span=58.2s
+    refused, quality=0.000 (timing=0.000 coverage=0.880) onsets=84/75 take_span=30.0s page_span=51.2s
+    refused, quality=0.000 (timing=0.000 coverage=0.787) onsets=88/75 take_span=32.6s page_span=74.2s
+
+Coverage is healthy in all three and the onset counts are close to the page's
+75 — the microphone, the transcription and the OCR all did their jobs. Only
+`timing` is broken, and it is broken to exactly 0.
+
+`quality` exists to ask whether an alignment can be trusted, and `_residuals`
+takes a straight line out so that a take played evenly at another pace still
+reads as the right piece — the comment above the call in `align_dtw` is
+explicit that a take "at 95% of the marked tempo" must score 1.0. It did. 92%
+scored 0.000.
+
+The cause is that `pulse_anchors` ran **before** the line was removed. It
+judges a step against the spread of the take's other steps, and a steady tempo
+difference moves every note in proportion to its own length: at 1.3x an eighth
+drifts 68 ms and a half drifts 271 ms, from one cause. The long notes then read
+as a run of disturbances, the anchor resets part way down the ramp, and what
+reaches `polyfit` is a sawtooth rather than a line. Measured on the 25-bar
+production page at 102 BPM, same notes, played steadily faster:
+
+    pace    fitted rate (want)      residual    quality
+    1.05x   0.9524 (0.9524)              0 ms     1.000
+    1.08x   0.9909 (0.9259)            357 ms     0.000
+    1.30x   0.9560 (0.7692)            955 ms     0.000
+    2.00x   0.9412 (0.5000)           1331 ms     0.000
+
+The mapping was the identity in every row and coverage was 1.000: all 75 notes
+matched, and the score was thrown away afterwards.
+
+**The usable window was about 0.95x to 1.07x of the tempo the player set**, and
+outside it the musician was told to check they were on the right piece. It was
+also erratic rather than monotonic — on one page shape 0.50x and 0.70x passed
+while 0.92x and 1.40x failed — because whether the trip happens depends on how
+the proportional steps land against `max(6 x spread, 0.1667 x beat)`.
+
+### The change
+
+Remove the steady pace first, hand `pulse_anchors` only what a steady pace
+cannot explain, then fit the line as before. The pace is a **median of
+per-interval rates**, not a least-squares slope, because the series this has to
+survive is the one `pulse_anchors` exists for.
+
+Three estimators were measured on the hesitation case (one bar held a beat, the
+pulse then resuming), against 0.640 for the old rule:
+
+    median of per-interval rates     0.640   <- unchanged, chosen
+    least-squares slope              0.569   dragged by the held interval
+    typical_gap(played)/typical_gap(written)
+                                     0.220   its core filter drops the long
+                                             gaps, so the ratio of two filtered
+                                             means is not a rate when the two
+                                             gap distributions differ
+
+### Regression — the six clips
+
+Run old rule against new in one process, same decoded audio:
+
+    clip                    quality (old -> new)   status   direction   notes
+    01_detache_clean          0.988 -> 0.988         ok        on         32
+    02_detache_rushing        0.988 -> 0.988         ok        rush       32
+    03_detache_dragging       0.988 -> 0.988         ok        drag       32
+    04_slurred                0.990 -> 0.990         ok        on          8
+    05_open_e_long            1.000 -> 1.000         ok        on          1
+    06_pizzicato              0.990 -> 0.990         ok        on         16
+
+**Identical on all six**, including the two that carry a direction. That is the
+expected result rather than a lucky one: the corpus is a click track at a
+single pace, so the ramp this fixes is not present in any of the six. The six
+prove the arithmetic still runs and still points the right way; they cannot
+prove the fix, and the page that can is in `test_alignment.py`.
+
+### What still refuses
+
+Checked on a page built through `compute_expected_onsets` with eighths,
+quarters, halves and a bar of rest — the shape the failures were found on.
+Unchanged from the old rule in every case: every other note 0.000, note values
+drawn at random 0.000, uniform noise 0.000 across eight seeds, a swung rhythm
+and a part-take unchanged to three decimals. Widening what counts as a pace did
+not widen what counts as music.
+
+`test_a_take_played_evenly_at_another_pace_is_still_the_right_piece` fails at
+six of its nine paces against the old rule and passes at all nine against the
+new one. On an even grid of quarters it passes against both, which is why the
+page it runs on has mixed note lengths and says so.
+
+### Still owed
+
+This is arithmetic verified against synthetic takes built from a real score,
+not against the recordings that failed — those need a service-role key this
+session does not have. The numbers above reproduce the production log's
+`page_span` to 0.1 s on all three retained failures and reproduce
+`quality=0.000 timing=0.000`, so the mechanism is confirmed; replaying the
+actual WAVs is not done. **The threshold question the corpus README raises is
+untouched and still open**: whether 0.5 beats of average error is the right
+anchor needs real recordings and an ear.
+
+---
+
+## 2026-09-19 — Two new thresholds, after a third approach was built and reverted
+
+**New section `[onset.recovery]`: `search_share = 0.25`, `floor_ratio = 0.015`.**
+No existing value changed. The six clips are **byte-identical** — by
+construction, not by luck, and that is the whole argument for this shape.
+
+### The defect
+
+Measured with new degradation models (`add_noise_at_snr`, `add_room_reverb`,
+`apply_clipping` in `audio_helpers`). Noise, clipping and reverb *alone* do not
+break detection — 0 dB SNR, hard clipping and a 2-second room all keep 24/24
+notes. **Dynamic range against a reverberant room does:**
+
+    20 dB range, dry          24/24      30 dB range, dry          24/24
+    20 dB range, RT60 0.9s    16/24      30 dB range, RT60 0.9s    12/24
+
+Precision stays 1.00 — the quiet notes are gone, not mistimed. End to end at
+92 BPM the 20 dB case is **refused outright**: coverage 0.667, quality 0.248,
+and a musician who played the page correctly is told to check the piece.
+
+### The approach that was reverted
+
+Replace the absolute `delta` on a globally-normalised envelope with a local
+one: `envelope / max(local_mean, floor × peak)`. The diagnosis behind it is
+correct and still stands — a quiet note's peak collapses from 0.22 to 0.030
+while `delta` stays 0.07, so it is rejected by about the width of `delta`.
+
+It fixed the target case (20 dB + reverb 0.67 → 1.00) and **passed all six
+corpus clips at every setting tried**. Against the full audio suite it failed
+at every window:
+
+    adaptive_avg_s   0.10    0.20    0.35    0.50
+    failures           14      13      14      13        (baseline: 0)
+
+Chief casualty: every assertion in `test_varied_rhythm.py`. A local baseline
+computed as a **mean** is raised by dense passages and lowered by sparse ones,
+so on mixed note values the threshold moves with the rhythm it is meant to be
+a reference for. No window escapes that; it is structural. Reverted before it
+left the working tree, as the 2026-09-14 change was.
+
+**A methodological note, because it nearly shipped.** The window was swept
+against a *subset* of the suite, where 0.50 looked like it fixed everything —
+the bowed re-trigger, the noise case, and the dynamics win together. Against
+the full suite that same value is 13 failures. A sweep against a subset is
+fiction.
+
+### What shipped instead
+
+A second pass, after alignment, that looks **only where the score writes a
+note and the alignment found none**, and can only add an onset there. Two
+properties follow and both were the reason for the shape:
+
+  * A take that missed nothing is **byte-identical** — `missed_expected` is
+    empty and the pass returns before touching the audio. The six clips are
+    therefore unchanged without needing to be re-tuned.
+  * A phantom cannot appear where the page writes no note.
+
+`floor_ratio = 0.015` is far below anything the detector reports, and the
+first value tried — 0.08 — was wrong for exactly that reason: the population
+it exists to find peaks at 0.030, so 0.08 rejected all of it and recovered
+nothing. **The window is the guard, not the floor**: a quarter of the closest
+written gap, around a time the page and the take's own fitted pace agree on,
+with an interior local maximum required.
+
+Placement mattered as much as the numbers. It was first written *below* the
+refusal check, where it was useless — a take refused on coverage returns early
+and never reaches the code written to rescue it.
+
+### Regression
+
+| | without | with |
+|---|---|---|
+| Six corpus clips | pass | pass, **byte-identical** |
+| 92 BPM, 20 dB + RT60 0.9s | `alignment_failed`, q 0.248 | **`ok`, q 0.603** |
+| Clean take, same page | `ok`, q 0.970 | `ok`, q 0.970, same onsets |
+| Full backend suite | 2,321 passed | **2,332 passed, 0 failed** |
+
+Still open: 30 dB + reverb at 92 BPM, and everything at 120 BPM, remain
+refused. The pass helps and does not yet close the case.
+
+---
+
+## 2026-09-14 — Bowed attacks measured, and a threshold change written and thrown away
+
+**No value changed**, and the first draft of this entry changed one. Recorded
+in full because the wrong answer was *convincing*, and the thing that caught it
+is the reason this file's own README says a synthesised clip cannot settle a
+threshold.
+
+### The wrong answer
+
+A bowed attack was modelled as a squared ramp on a **pure sine**, and against
+that model raising `[onset] delta` from 0.07 to 0.12 looked excellent — every
+struck take bit-identical, and a 120 ms attack going 0.000 → 0.789. It survived
+a dynamics sweep (0.20 went deaf, 76 detections for 95 notes; 0.12 did not) and
+the six corpus clips were byte-identical at both values, because they are click
+tracks and `delta` does not reach them.
+
+The repository already had a far better model — `audio_helpers.synth_bowed_note`,
+a Helmholtz sawtooth under a raised-cosine rise, in a room with one mode and a
+mic floor, written precisely to test low-register detection. Re-run against it,
+the answer **inverts**:
+
+| take (repo bowed model) | delta 0.07 | delta 0.12 | delta 0.20 |
+|---|---|---|---|
+| violin, 35 ms rise | **0.984 / 95** | 0.919 / 93 | 0.286 / 78 |
+| violin, 80 ms rise | **0.984 / 95** | 0.393 / 81 | 0.380 / 78 |
+| violin, 120 ms rise | **0.872 / 97** | 0.233 / 80 | 0.370 / 78 |
+
+A pure sine carries one partial and almost no flux at onset; a bowed string
+carries a full harmonic series and plenty. The detector was never the problem
+for bowed **violin** — 0.07 reads it correctly — and the "fix" would have cost
+15 of 95 notes on a real one. Reverted before it left the working tree.
+
+### What is actually true, on the good model
+
+`double_bass`, five attack times, `double_bass_delta` on the left as it ships:
+
+| rise | δ 0.05 (ships) | δ 0.08 | δ 0.12 | δ 0.18 |
+|---|---|---|---|---|
+| 35 ms *(the model's own default)* | **0.976 / 95** | 0.932 / 94 | 0.524 / 73 | 0.524 / 73 |
+| 60 ms | 0.806 / 97 | **0.926 / 94** | 0.000 / 78 | 0.603 / 73 |
+| 90 ms | 0.641 / 101 | **0.895 / 94** | 0.538 / 76 | 0.755 / 73 |
+| 120 ms | **0.000 / 104** | 0.658 / 91 | 0.603 / 73 | 0.603 / 73 |
+| 160 ms | 0.230 / 104 | 0.578 / 93 | 0.602 / 73 | 0.602 / 73 |
+
+δ 0.08 wins four rows of five and turns a refusal into a reading at 120 ms.
+**It was still not taken.** The one row it loses is the rise the model's author
+chose as typical, and `[onset.double_bass]` already documents the opposite
+reasoning — "slow attack envelopes, broad onset peaks… *lower* delta" — for
+catching soft attacks. Moving a threshold against a documented decision, on
+evidence from a synthesiser, in the direction that makes a detector deafer, is
+the move this project has twice written down as wrong. It wants one real bass
+recording, which is what `fixtures/audio/README.md` has been asking for since
+Batch 3.
+
+### The mechanism, which is not what "over-detection" suggests
+
+Measured on a 95-note page at a 120 ms bass rise:
+
+- **No note is double-triggered.** The closest two detections sit **279 ms**
+  apart against a closest written gap of 375 ms. `pre_max`/`post_max`, derived
+  per take from that gap, already exclude a re-trigger. The extra 9 detections
+  over 95 notes come from elsewhere in the take, not from notes firing twice.
+- **Every onset lands late, and the lateness moves**: +61 ms after a long note,
+  +123 ms inside a run of eighths. A *constant* lag is free — `_residuals` fits
+  offset and rate before quality is measured — so it is the variation that
+  survives and costs the take.
+
+`test_bowed_attacks.py` pins all three findings.
+
+### One knob found inert
+
+`[onset] wait_ms` is passed to librosa as `wait` and changes nothing: swept
+60 → 100 → 150 → 200 ms across five attack times, every reading
+byte-identical. Peak-picking already requires each onset to be the maximum over
+±`peak_window_frames` (16 frames, 372 ms, on a page of eighths at 80 BPM)
+against this value's 3. Documented in `config.toml` beside `post_max`, which
+was found the same way.
+
+### What this entry cannot claim
+
+Every number above comes from a synthesiser. The six corpus clips are click
+tracks and were byte-identical before and after everything tried here, so they
+vetoed nothing and validated nothing. **The pipeline has still never been run
+against a real instrument.**
+
+## 2026-09-14 — Every take the app had ever analysed was refused, and no threshold was wrong
+
+**No value changed.** Nothing in `config.toml` moved. What changed is what
+`align_dtw` compares a take against, and the reason is that the thresholds were
+never the problem — they had simply never been asked a question they could
+answer.
+
+**The readings.** All eight rows in `analyses` on the live project, 2026-09-12 to
+2026-09-14, finished `done` with `result_json.status = alignment_failed` and
+`quality` **exactly 0.000**:
+
+| analysis | detected | expected | coverage ceiling | quality |
+|---|---|---|---|---|
+| `a967f5ee` | 6 | 74 | 0.081 | 0.000 |
+| `d578857b` | 11 | 74 | 0.149 | 0.000 |
+| `3bc2e100` | 23 | 76 | 0.307 | 0.000 |
+| `2aac1ba8` | 29 | 76 | 0.387 | 0.000 |
+| `b83e75e4` | 29 | 76 | 0.387 | 0.000 |
+| `44975f56` | 34 | 76 | 0.453 | 0.000 |
+| `5d6011ba` | 39 | 76 | 0.520 | 0.000 |
+| `8c4e2c8a` | 52 | 75 | 0.693 | 0.000 |
+
+`quality` is `timing_quality * coverage` and `coverage <= n_detected /
+n_expected`, so the fourth column is a ceiling that applies before a note is
+compared. **Five of the eight sat under `broken_quality` (0.4) on the onset
+counts alone** — no performance of those recordings could have passed, and
+lowering the cutoff to admit them would have had to reach below 0.08.
+
+**Why no threshold could have been read off these.** The takes ran 2 to 56
+seconds against pages spanning 74 to 82. `librosa.sequence.dtw` was called with
+`subseq` at its default `False`, which anchors the path corner to corner, so each
+take was stretched across the whole page. A tuning pass against these readings
+would have been measuring the stretch.
+
+**Measured, on a reconstruction of the real 25-bar part** (`Elijiah`, the score
+pulled from the live DB, rendered as a click track at its own `target_bpm` of 80,
+so the grid matches what was played):
+
+| take | before | after |
+|---|---|---|
+| the whole page, perfectly in time | 0.984 `ok` | 0.984 `ok` |
+| the whole page, ±40 ms human jitter | 0.914 `ok` | 0.914 `ok` |
+| the page's first 75% | 0.725 `ok` | 0.725 `ok` |
+| the page's first 50% | **0.000 `alignment_failed`** | **0.487 `ok`** |
+| the page's first 25% | **0.000 `alignment_failed`** | **0.984 `ok`** |
+| the middle 40% | **0.000 `alignment_failed`** | **0.985 `ok`** |
+
+**What is still refused, and is a separate fault.** Over-detection — more attacks
+heard than the page writes — is untouched, because a subsequence match is not
+defined when the query is the longer sequence. Rendered with a 120 ms bowed
+attack the detector reports 114 onsets for 95 notes and the take still scores
+0.000; at 60 ms, 0.239. That is the next thing to measure and it wants real
+audio, not a synthesised attack envelope.
+
+**On the regression this entry does not claim.** CLAUDE.md asks for a clip-by-clip
+run across all six fixtures. `fixtures/audio/README.md` says in its first
+paragraph that **none of the six were ever recorded**; `make_synthetic.py` stands
+in for them and its own header says a synthesised click "cannot tell you whether
+a threshold is right". The six are exercised by `test_corpus_regression.py` and
+pass, and that is worth exactly what it is worth. The readings above are from
+click tracks too. **The pipeline has still never been run against a real
+instrument in a test**, which is the condition this failure was hiding in.
+
+The four real takes are also unavailable for one: `keep_playback_copy`
+re-encodes to Opus and deletes the WAV after a successful run, and
+`storage.objects` now holds only `.opus` for all eight.
+
 ## 2026-09-08 — The tuning dashboard was detecting twice the onsets the pipeline does
 
 **No value changed.** `analyze()` is untouched; every threshold in

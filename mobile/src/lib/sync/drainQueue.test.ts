@@ -93,6 +93,7 @@ const T0 = 1_770_000_000_000;
 
 function aTake(overrides: Partial<NewTake> = {}): NewTake {
   return {
+    accountId: 'account-a',
     scoreId: 'score-1',
     targetBpm: 92,
     metronomeMode: 'off',
@@ -106,7 +107,7 @@ function aTake(overrides: Partial<NewTake> = {}): NewTake {
 }
 
 const CONNECTION_FAILED =
-  'That take couldn\u2019t be sent. It is still here \u2014 check your connection and send it again.';
+  'Your take is safe on this device. Check your connection and send it again.';
 const RETRIABLE: TakeFailure = { message: CONNECTION_FAILED, retriable: true, recovery: null };
 const OUT_OF_ANALYSES: TakeFailure = {
   message: 'You have used all three analyses this month.',
@@ -131,6 +132,7 @@ function deps(
 ): DrainDeps {
   return {
     store,
+    accountId: 'account-a',
     async submit(take) {
       const problem = outcome(take);
       if (problem) {
@@ -142,6 +144,20 @@ function deps(
     now: () => clock,
   };
 }
+
+describe('account isolation', () => {
+  it('never reads or submits a take recorded under another account', async () => {
+    await enqueue(store, aTake({ accountId: 'account-b' }), T0, 'other-account');
+    expect(await drainTakes(deps())).toEqual({
+      sent: 0,
+      discarded: 0,
+      stopped: 'account-mismatch',
+      nextDueAt: null,
+    });
+    expect(sent).toEqual([]);
+    expect((await load(store)).takes).toHaveLength(1);
+  });
+});
 
 describe('an empty or waiting queue', () => {
   it('sends nothing and asks for no timer', async () => {

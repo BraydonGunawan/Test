@@ -1,4 +1,4 @@
-import { useMutation, useQueryClient, useQuery } from '@tanstack/react-query';
+import { useMutation, useQueryClient, useQuery, type QueryClient } from '@tanstack/react-query';
 import {
   beginOptimistic,
   patchEverywhere,
@@ -40,6 +40,26 @@ export function useLibrary() {
 }
 
 /** The piece the Today screen leads with. */
+/**
+ * Ask for Today's piece as soon as there is a session, alongside `/v1/me`
+ * rather than after it.
+ *
+ * The app is held behind the account (`RootNavigator`'s gate) until `/v1/me`
+ * answers, and Today only mounts — and only then asks for its piece — once it
+ * has. Two waits in a row, and the owner watched the title and the Practice
+ * button "take like 2 seconds to load and just appear" after signing in
+ * (2026-09-23). Started here, the piece is usually in by the time the gate
+ * opens; `useCurrentPiece` then joins this request or reads its answer.
+ */
+export function prefetchCurrentPiece(client: QueryClient): void {
+  void client
+    .prefetchQuery({
+      queryKey: pieceKeys.current(),
+      queryFn: () => pieceSource.getCurrentPiece(),
+    })
+    .catch(() => {});
+}
+
 export function useCurrentPiece() {
   return useQuery<Piece | null>({
     queryKey: pieceKeys.current(),
@@ -57,6 +77,27 @@ export function useCurrentPiece() {
  * detail at all.
  */
 const TRANSCRIPTION_POLL_MS = 3000;
+
+/**
+ * Ask for a piece before its screen does: from the moment a finger lands on
+ * it, rather than when it lifts (2026-09-23, "stuff that still takes time to
+ * load"). The row already holds the title; what the screen waits on is the
+ * notation, and a tap is about a tenth of a second of network the screen gets
+ * for nothing.
+ *
+ * Never worse than not doing it: `prefetchQuery` does nothing while the piece
+ * is fresh, joins a request already in flight, and a failure here is the
+ * query the screen runs anyway. A scroll that starts on a piece asks for that
+ * piece too — one request, kept for the `staleTime`, for a piece in view.
+ */
+export function prefetchPiece(client: QueryClient, id: string): void {
+  void client
+    .prefetchQuery({
+      queryKey: pieceKeys.detail(id),
+      queryFn: () => pieceSource.getPiece(id),
+    })
+    .catch(() => {});
+}
 
 export function usePiece(id: string) {
   const queryClient = useQueryClient();
@@ -302,11 +343,15 @@ export function useSetClef(id: string) {
  *
  * Invalidates rather than patching: the row goes back to `queued` and
  * `usePiece` starts polling again, which is the state the screen keys off.
+ *
+ * **The id is the mutation's argument, not the hook's**, because the library
+ * offers this from a shelf of tiles and a hook cannot be called per tile.
+ * `useDeletePiece` is shaped the same way and for the same reason.
  */
-export function useRetranscribe(id: string) {
+export function useRetranscribe() {
   const queryClient = useQueryClient();
-  return useMutation<void, Error, void>({
-    mutationFn: async () => {
+  return useMutation<void, Error, string>({
+    mutationFn: async (id) => {
       if (!IS_LIVE_BACKEND) {
         throw new Error(
           'Reading a page again needs the backend. This build runs on sample data.',

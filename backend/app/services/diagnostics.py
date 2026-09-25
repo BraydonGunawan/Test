@@ -29,9 +29,15 @@ from app.services.alignment import (
     is_alignment_broken,
     to_timeline_base,
 )
-from app.services.analysis import prepare_for_alignment
+from app.services import pitch_evidence
+from app.services.analysis import Reading, nothing_played, prepare_for_alignment
 from app.services.audio_config import AudioConfig, load_audio_config
-from app.services.classification import Delta, compute_deltas, generate_verdict, rolling_trend
+from app.services.classification import (
+    Delta,
+    compute_deltas,
+    generate_verdict,
+    rolling_trend,
+)
 from app.services.score_schema import ScoreJson
 
 
@@ -59,10 +65,7 @@ def envelope_of(y: np.ndarray, sr: int, *, buckets: int = 900) -> Envelope:
     # `pairwise`, not `zip(edges[:-1], edges[1:])`. The two slices differ in
     # length by one *on purpose*, so `strict=` has no right answer here —
     # and the intent is consecutive pairs, which is what this says.
-    peaks = [
-        float(magnitude[a:b].max()) if b > a else 0.0
-        for a, b in pairwise(edges)
-    ]
+    peaks = [float(magnitude[a:b].max()) if b > a else 0.0 for a, b in pairwise(edges)]
     ceiling = max(peaks) or 1.0
     return Envelope(
         peaks=[p / ceiling for p in peaks],
@@ -85,6 +88,11 @@ class Diagnostics:
     expected_onsets: list[float]  # seconds, scaled to target_bpm
 
     # DTW's own opinion, before fuzzy matching cleans it up.
+    #: `pitch_evidence`'s two shares, so the dashboard can show why a take
+    #: was called not played — and a tuner can see how near the line a real
+    #: take sits. None until there were onsets to measure.
+    tonal_share: float | None = None
+    page_share: float | None = None
     raw_pairs: list[tuple[int, int]] = field(default_factory=list)
     matched: list[tuple[int, int]] = field(default_factory=list)
     missed_expected: list[int] = field(default_factory=list)
@@ -96,6 +104,7 @@ class Diagnostics:
     config: AudioConfig | None = None
     target_bpm: float = 0.0
     double_bass: bool = False
+    instrument: str | None = None
 
     @property
     def n_detected(self) -> int:
@@ -127,6 +136,7 @@ def analyze_with_diagnostics(
     target_bpm: float,
     *,
     double_bass: bool = False,
+    instrument: str | None = None,
     config: AudioConfig | None = None,
 ) -> Diagnostics:
     """`analyze()`, with the intermediate state kept instead of discarded.
@@ -143,7 +153,12 @@ def analyze_with_diagnostics(
     # dashboard sized the detector's window off the acciaccatura and showed
     # onsets the pipeline would never have produced.
     heard = prepare_for_alignment(
-        audio, score, target_bpm, double_bass=double_bass, config=cfg
+        audio,
+        score,
+        target_bpm,
+        instrument=instrument,
+        double_bass=double_bass,
+        config=cfg,
     )
     y, sr = heard.y, heard.sr
     timeline = heard.timeline
@@ -168,7 +183,9 @@ def analyze_with_diagnostics(
 
     if onsets.size == 0 or expected.size == 0:
         base.status = "no_onsets"
-        base.verdict = "No onsets to work with — nothing detected, or the score has no notes."
+        base.verdict = (
+            "Nothing to compare. No notes were detected, or the score has none."
+        )
         return base
 
     # `base.detected_onsets` above stays in the recording's clock, because the
@@ -177,17 +194,14 @@ def analyze_with_diagnostics(
     # exactly as `analyze()` does.
     onsets = to_timeline_base(onsets)
 
-    # The same two masks `analyze()` builds, so a diagnostic run and a real one
-    # do not disagree about a page with ornaments on it. `optional` now comes
-    # back from the shared step, which is also what sized the detector.
-    optional = heard.grace
-    steady = np.array(
-        [
-            not n.under_tempo_change and not n.is_grace_note and not n.after_grace_note
-            for n in timeline.notes
-        ],
-        dtype=bool,
-    )
+    # The same masks `analyze()` reads off a `Reading`, so a diagnostic run and
+    # a real one do not disagree about a page with ornaments on it. This is the
+    # page as written: the dashboard shows what the detector made of the page
+    # a musician is tuning against, not which other reading `analyze()` may
+    # have preferred for a take.
+    as_written = Reading(name="as written", timeline=timeline)
+    optional = as_written.optional
+    steady = as_written.steady
     raw = align_dtw(
         onsets,
         expected,
@@ -199,12 +213,53 @@ def analyze_with_diagnostics(
     base.quality = round(raw.quality, 3)
     base.raw_pairs = list(raw.mapping)
 
-    if is_alignment_broken(raw.quality, config=cfg):
-        base.status = "alignment_failed"
-        base.verdict = f"Alignment broke: quality {raw.quality:.3f} is under the broken threshold."
+    # The same question `analyze()` asks, in the same place: after aligning,
+    # before anything is refused or timed. `onsets` count from the first one
+    # detected, so that is the clock's origin here.
+    probe = apply_fuzzy_match(
+        raw, onsets, expected, optional=optional, reclaimable=as_written.reclaimable
+    )
+    origin = float(heard.onsets[0])
+    evidence = pitch_evidence.assess(
+        y,
+        sr,
+        heard.onsets,
+        [(float(onsets[d] + origin), timeline.notes[e].pitch) for d, e in probe.matched],
+        steady=cfg.pitch.steady,
+        min_share=cfg.pitch.min_share,
+        top=cfg.pitch.top,
+        min_relative=cfg.pitch.min_relative,
+        low_register_midi=cfg.pitch.low_register_midi,
+        low_instrument=(instrument or ("double_bass" if double_bass else None))
+        in cfg.pitch.low_instruments,
+        page_pitches=[note.pitch for note in timeline.notes],
+    )
+    base.tonal_share = round(evidence.tonal_share, 3)
+    base.page_share = round(evidence.page_share, 3)
+    if nothing_played(
+        evidence,
+        quality=raw.quality,
+        n_detected=int(heard.onsets.size),
+        n_expected=int(expected.size),
+        config=cfg,
+    ):
+        base.status = "not_played"
+        base.verdict = (
+            f"Not played: a pitch held after {evidence.tonal_share:.2f} of attacks, "
+            f"the written one after {evidence.page_share:.2f} of notes."
+        )
         return base
 
-    cleaned = apply_fuzzy_match(raw, onsets, expected, optional=optional)
+    if is_alignment_broken(raw.quality, config=cfg):
+        base.status = "alignment_failed"
+        base.verdict = (
+            f"Alignment broke: quality {raw.quality:.3f} is under the broken threshold."
+        )
+        return base
+
+    cleaned = apply_fuzzy_match(
+        raw, onsets, expected, optional=optional, reclaimable=as_written.reclaimable
+    )
     deltas = compute_deltas(cleaned, onsets, timeline, target_bpm, config=cfg)
 
     base.matched = list(cleaned.matched)

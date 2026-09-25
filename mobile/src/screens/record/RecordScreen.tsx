@@ -1,19 +1,35 @@
-import { useNavigation, useRoute, type RouteProp } from '@react-navigation/native';
+import {
+  useFocusEffect,
+  useNavigation,
+  useRoute,
+  type RouteProp,
+} from '@react-navigation/native';
 import { useQueryClient } from '@tanstack/react-query';
-import { Mic, Square } from '../../components/icons';
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { Linking, Platform, Pressable, StyleSheet, View } from 'react-native';
+import { Mic, MoreVertical, Square } from '../../components/icons';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  ActivityIndicator,
+  Linking,
+  Platform,
+  Pressable,
+  StyleSheet,
+  View,
+} from 'react-native';
 
 import {
+  BackLink,
   Card,
   EmptyState,
+  LinkRow,
   LoadingState,
-  PageHeader,
   ScreenContainer,
   SecondaryButton,
   Text,
+  ToggleRow,
 } from '../../components/primitives';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { usePiece } from '../../data/hooks/usePieces';
+import { usePieceHistory } from '../../data/hooks/useLatestTake';
 import { meKeys, useMe } from '../../data/hooks/useMe';
 import { practiceTempo, usePracticeTempos } from '../../data/practiceTempo';
 import { bpmForMarking } from '../../lib/tempoMarking';
@@ -26,8 +42,23 @@ import {
 } from '../../data/practice/submitTake';
 import { forgetPendingAnalysis } from '../../data/practice/pendingAnalysis';
 import type { MetronomeMode } from '../../data/types';
-import { MicrophonePermissionError, type Recorder } from '../../lib/audio/types';
+import {
+  EmptyRecordingError,
+  MicrophonePermissionError,
+  type Recorder,
+} from '../../lib/audio/types';
+import { ACCEPTED_LABEL } from '../../lib/record/pickedTake';
+import {
+  stagePickedFile,
+  takeQueuedPickedFile,
+} from '../../data/practice/pickedTake';
+import { chooseAudioFile } from './chooseAudioFile';
+import { playheadAt } from '../../lib/record/playhead';
+import type { CaptureReport } from '../../lib/audio/capture';
 import { readTakeFailure } from '../../lib/audio/takeFailure';
+import { heldTakeUrl, releaseHeldTake } from '../../lib/audio/heldTake';
+import { HeldTakePlayer } from './HeldTakePlayer';
+import { microphonePermissionRecovery } from '../../lib/audio/permission';
 import { buildMarker } from '../../lib/platform/buildMarker';
 import { isHomeScreenApp } from '../../lib/audio/microphoneFailure';
 import { canReloadPage, reloadPage } from '../../lib/platform/reloadPage';
@@ -38,21 +69,23 @@ import {
 } from '../../lib/sync/queuedTakes';
 import { startRecording } from '../../lib/audioRecorder';
 import {
+  BORDER_WIDTH,
   colors,
   disabledOpacity,
+  fontFamily,
   ICON_SIZE,
   ICON_STROKE_WIDTH,
-  radii,
+  MIN_TOUCH_TARGET,
   spacing,
 } from '../../design';
-import { TempoStepper } from '../../components/practice/TempoStepper';
-import { impact, ImpactFeedbackStyle } from '../../lib/haptics';
 import {
-  displayTempoBpm,
-  quarterBpmFromDisplay,
-  tempoDisplayRange,
-  tempoUnitLabel,
-} from '../../lib/tempo';
+  elapsedLabel,
+  isTakingLong,
+  progressFor,
+} from '../../lib/analysis/waitProgress';
+import { BottomSheet } from '../../components/overlays/BottomSheet';
+import { impact, ImpactFeedbackStyle } from '../../lib/haptics';
+import { displayTempoBpm, tempoUnitLabel } from '../../lib/tempo';
 import { metronomePulse, monotonicNow, useMetronome } from '../../lib/metronome';
 import { countInIsOver } from '../../lib/metronome/countIn';
 import { buildMetronomePlan } from '../../lib/metronome/plan';
@@ -71,10 +104,20 @@ import {
 import type { RootNavigation, RootStackParamList } from '../../navigation/types';
 import { BeatIndicator } from './BeatIndicator';
 import { PracticeSetup } from './PracticeSetup';
-import { ListenButton } from '../../components/score/ListenButton';
-import { PlaybackSettings } from '../../components/score/PlaybackSettings';
+import { takeStatus } from '../../lib/record/takeStatus';
+import {
+  metronomeChoices,
+  metronomeValueLabel,
+} from '../../lib/record/metronomeChoice';
+import { ScoreScroll } from '../../components/score/ScoreScroll';
+import { startOptions } from '../../lib/record/startOptions';
+import { entryAccessibilityLabel, entryRowLabel } from '../../lib/score/entryCopy';
+import { ListenPlayer } from './ListenPlayer';
+import { PillRow } from './PillRow';
+import { StartFromSheet } from './StartFromSheet';
 import { scheduleScore, startableMeasures } from '../../lib/score';
 import { startFromMeasure } from '../../lib/score/startFrom';
+import { hasWarning, preflight } from '../../lib/record/preflight';
 import { ConfirmDialog } from '../../components/overlays/ConfirmDialog';
 import {
   leavingRecord,
@@ -83,13 +126,6 @@ import {
 } from '../../lib/record/leaving';
 import { useGoBack } from '../../navigation/useGoBack';
 import { loadStateFor } from '../../lib/loadState';
-
-const METRONOME_LABELS = {
-  off: 'Metronome off',
-  visual: 'Visual metronome',
-  haptic: 'Haptic metronome',
-  audio_with_headphones: 'Audio metronome — headphones',
-} as const;
 
 /**
  * What the toggle turns on when there's no earlier choice to restore.
@@ -130,7 +166,8 @@ export function RecordScreen() {
   // musician plays it rather than after the WAV has already been uploaded.
   const { data: musician } = useMe();
   const limitMessage = describeReachedAnalysisLimit(musician?.usage);
-  const { instrument, metronomeMode, practiceSetupSeen } = usePreferences();
+  const { instrument, metronomeMode, practiceSetupSeen, lastTakeHadSound } =
+    usePreferences();
 
   // Read through the store so the piece's own marking seeds it and yesterday's
   // choice survives. Subscribing keeps this in step if the tempo is changed
@@ -159,13 +196,48 @@ export function RecordScreen() {
   );
   const tempoBeatUnit = piece?.score?.tempo_beat_unit ?? null;
   const displayedBpm = displayTempoBpm(targetBpm, tempoBeatUnit);
-  const displayedRange = tempoDisplayRange(tempoBeatUnit);
   const [phase, setPhase] = useState<Phase>('ready');
   // The first recording on this device gets a short orientation before the
   // system permission prompt. It can always be reopened from the ready screen.
-  const [showSetup, setShowSetup] = useState(!practiceSetupSeen);
+  /**
+   * The pre-flight screen, which now opens only when it has something to say.
+   *
+   * **It used to be `!practiceSetupSeen`** — shown once to everybody, whatever
+   * the checks came back with. On a take with nothing wrong that is two rows
+   * of ✓ and a paragraph between a musician holding an instrument and the
+   * record button, and both of its items are already on the screen behind it:
+   * the entry bar is the "Start at" row and the metronome is the row above it.
+   *
+   * Starting `false` and raised by an effect, because the decision needs
+   * `checks`, and `checks` needs `startFrom` and the score — none of which
+   * exist at the first `useState`. `hasWarning` is the rule and it is tested.
+   */
+  const [showSetup, setShowSetup] = useState(false);
+  /** The two doors that did not fit in the settings column. See the row. */
+  const [showMore, setShowMore] = useState(false);
+  /** The open metronome picker — how all four modes became reachable here. */
+  const [pickingMetronome, setPickingMetronome] = useState(false);
   const [elapsedMs, setElapsedMs] = useState(0);
+  /**
+   * Which leg the analysis has reached, and how long the wait has run.
+   *
+   * Separate from `elapsedMs`, which is the *take's* clock and is reset by
+   * every path that starts one. These belong to the wait that follows and
+   * would be wrong the moment the take timer were reset under them.
+   */
+  const [analysisStage, setAnalysisStage] = useState<string | null>(null);
+  const [waitingMs, setWaitingMs] = useState(0);
   const [hasInputSignal, setHasInputSignal] = useState(false);
+  // The wait's own clock, on `monotonicNow` for the reason the take's timer
+  // uses it: a phone that sleeps mid-analysis must not show a jump or a
+  // negative, and wall-clock time does both.
+  useEffect(() => {
+    if (phase !== 'analysing') return;
+    const since = monotonicNow();
+    setWaitingMs(0);
+    const timer = setInterval(() => setWaitingMs(monotonicNow() - since), 1000);
+    return () => clearInterval(timer);
+  }, [phase]);
   useEffect(() => {
     if (phase !== 'recording' && phase !== 'counting_in') return;
     const timer = setInterval(() => {
@@ -180,6 +252,12 @@ export function RecordScreen() {
   const lastFreeMessage = describeLastFreeAnalysis(musician?.usage);
   const visibleProblem = limitMessage ?? problem;
   const [microphoneBlocked, setMicrophoneBlocked] = useState(false);
+  // The platform's own directions, read once — see `permission.ts`. Cheap and
+  // pure, and `Platform.OS` cannot change under a running app.
+  const microphoneRecovery = useMemo(
+    () => microphonePermissionRecovery(Platform.OS),
+    [],
+  );
   /**
    * Whether the failure on screen is one the page can fix by reloading itself.
    *
@@ -218,13 +296,41 @@ export function RecordScreen() {
   const unsent = useRef<{
     audio: Blob;
     filename: string;
+    contentType?: string;
     resume?: TakeSubmissionState;
+    capture?: CaptureReport;
+    fromMeasure?: number;
   } | null>(null);
   const [pendingTake, setPendingTake] = useState(false);
+  /**
+   * A URL for the take being held, so it can be heard before it is sent.
+   *
+   * **The screen says the take is safe and had no way to show it.** "Your take
+   * is safe on this device" is the sentence a musician most needs to believe
+   * after a failed upload, and it was an assertion. Null where no URL can be
+   * made — see `heldTakeUrl` — in which case no control is drawn at all rather
+   * than one that does nothing.
+   */
+  const [heldUrl, setHeldUrl] = useState<string | null>(null);
   /** The open "you are about to lose this" dialog, or null. */
   const [leavePrompt, setLeavePrompt] = useState<
     Extract<ReturnType<typeof leavingRecord>, { kind: 'confirm' }> | null
   >(null);
+
+  /**
+   * Point the "hear it" control at a held take, or at nothing.
+   *
+   * **Revoking matters.** An object URL pins the whole blob for the life of the
+   * document and a take is minutes of audio, so every path that stops holding a
+   * take passes null through here — sent, discarded, or replaced by a new
+   * recording.
+   */
+  function holdForListening(audio: Blob | null): void {
+    setHeldUrl((current) => {
+      releaseHeldTake(current);
+      return audio ? heldTakeUrl(audio) : null;
+    });
+  }
 
   // Leaving mid-take — back gesture, a deep link, anything — has to release
   // the microphone. Nothing else will.
@@ -374,6 +480,7 @@ export function RecordScreen() {
     // pointing the other way.
     unsent.current = null;
     setPendingTake(false);
+    holdForListening(null);
 
     try {
       const started = await startRecording();
@@ -447,13 +554,50 @@ export function RecordScreen() {
       setProblem(failure.message);
       setCanReload(failure.recovery === 'reload' && canReloadPage());
       setElapsedMs(0);
+      /*
+        Remember that this one had nothing in it, so the next take can be
+        warned before it is played rather than after.
+
+        `lib/audio/level.ts` refuses an all-zero take here — a muted input, a
+        revoked permission, a device recording from an unrouted source — and
+        that refusal used to be the end of it: the musician saw one message,
+        fixed nothing, and recorded the same silence again. The pre-flight is
+        where that becomes useful, and it needs this to have been written down.
+      */
+      if (error instanceof EmptyRecordingError) {
+        preferences.setLastTakeHadSound(false);
+      }
       goPhase('ready');
       return;
     }
 
+    preferences.setLastTakeHadSound(true);
+
     setTruncated(recording.truncated);
     setKeptSeconds(recording.seconds);
     await send(recording);
+  }
+
+  /**
+   * Upload a recording the musician already has.
+   *
+   * **The picker opens here, from the tap**, because a browser refuses a file
+   * picker that a tap did not open — the Upload screen could not open it on
+   * arrival. The file is held for that screen (`data/practice/pickedTake`),
+   * which shows it and hands it back through `sendQueuedUpload` below.
+   */
+  async function openUpload() {
+    if (recording || isStarting || phase === 'analysing') {
+      return;
+    }
+    setProblem(null);
+    const chosen = await chooseAudioFile();
+    if (chosen.kind === 'picked') {
+      stagePickedFile(params.pieceId, chosen.file);
+      navigation.navigate('UploadRecording', { pieceId: params.pieceId });
+    } else if (chosen.kind === 'failed') {
+      setProblem(chosen.message);
+    }
   }
 
   /**
@@ -465,8 +609,19 @@ export function RecordScreen() {
   async function send(recording: {
     audio: Blob;
     filename: string;
+    /** Absent for a recorded take, which is always the WAV the app wrote. */
+    contentType?: string;
     resume?: TakeSubmissionState;
+    /** What the microphone applied. Absent for a picked file. */
+    capture?: CaptureReport;
+    /**
+     * The bar the recording starts on, when it was chosen somewhere other
+     * than this screen — the Upload screen's "Start at". A recorded take
+     * starts where this screen says.
+     */
+    fromMeasure?: number;
   }) {
+    const entryBar = recording.fromMeasure ?? startFrom;
     // Hold the bytes before the first awaited upload step. This is not yet a
     // visible retry state, but it makes both navigation and browser-exit guards
     // truthful during the vulnerable gap before the server accepts the take.
@@ -481,6 +636,7 @@ export function RecordScreen() {
         metronomeMode,
         audio: recording.audio,
         filename: recording.filename,
+        contentType: recording.contentType,
         resume: recording.resume,
         // **Sent, not just applied on the phone.** The metronome counted a
         // shortened piece, so the analysis has to judge a shortened one — see
@@ -489,10 +645,12 @@ export function RecordScreen() {
         // Sent, not just applied on the phone: the analysis happens after the
         // response, so the row is the only thing that survives to say which
         // bar was played first.
-        fromMeasure: startFrom,
-      });
+        fromMeasure: entryBar,
+        capture: recording.capture,
+      }, { onStage: setAnalysisStage });
       unsent.current = null;
       setPendingTake(false);
+      holdForListening(null);
       // The server has it; the device copy is now the only one that could go
       // stale. Not awaited — the verdict is what the musician is waiting for.
       void takeWasAccepted(recording.filename);
@@ -521,6 +679,7 @@ export function RecordScreen() {
           : recording;
       unsent.current = failure.retriable ? resumable : null;
       setPendingTake(failure.retriable);
+      holdForListening(failure.retriable ? resumable.audio : null);
       if (failure.retriable) {
         // **The ref survives a retry and not a restart.** A musician who
         // records with no signal and backgrounds the app used to lose the
@@ -532,7 +691,7 @@ export function RecordScreen() {
             targetBpm,
             metronomeMode,
             skipLongRests: skipRests,
-            fromMeasure: startFrom,
+            fromMeasure: entryBar,
           },
           failure.message,
         );
@@ -550,37 +709,39 @@ export function RecordScreen() {
     }
   }
 
-  function toggleMetronome() {
-    impact(ImpactFeedbackStyle.Light);
-    preferences.setMetronomeMode(
-      metronomeMode === 'off' ? lastOnMode.current : 'off',
-    );
-  }
-
   async function openMicrophoneSettings() {
     try {
       await Linking.openSettings();
     } catch {
       setProblem(
-        'Open your device Settings, choose InTempo, and allow Microphone. Then return and press Start again.',
+        'Open Settings and allow Microphone for InTempo.',
       );
     }
   }
 
   const recording = phase === 'recording';
-  // **One slot, two senders, and the allowance notice yields.** A refused quota
-  // and a failed take are both about the take in hand; this is about the next
-  // one, so it never takes the slot from either.
+  // **The two of them no longer share a slot, and `footerNote` is gone.**
+  // A refused quota and a failed take are about the take in hand, so they stay
+  // beside the record button. The allowance notice is about the *next* take,
+  // and it sat under the button as two lines of prose splitting the one thing
+  // this sheet is for from the settings that configure it. It is at the foot
+  // of the sheet now; `visibleProblem` and `lastFreeMessage` are rendered in
+  // the two places they belong, and neither has to yield to the other.
   //
-  // It is *not* hidden once recording starts, though it has nothing left to
-  // decide by then. The record button sits directly under this line in a flex
-  // column, so dropping two lines of text moves the button at the exact moment
-  // a thumb is on it — and the count-in would move it a second time. The
-  // sentence stays true for the whole take, and the take ending leaves this
-  // screen anyway.
-  const footerNote = visibleProblem ?? lastFreeMessage;
+  // The reason the failure line is not hidden once recording starts still
+  // holds: the record button sits directly under it in a flex column, so
+  // dropping a line of text would move the button at the exact moment a thumb
+  // is on it, and the count-in would move it a second time.
   const countingIn = phase === 'counting_in';
   const capturing = countingIn || recording;
+
+  /**
+   * What the take bar says while the microphone is open.
+   *
+   * The rule is in `lib/record/takeStatus.ts` with its tests, including the
+   * one it exists to hold: it never comments on how loud the playing is.
+   */
+  const micLine = takeStatus(capturing, hasInputSignal);
 
   /**
    * Practise the notes without sitting through the rests.
@@ -610,7 +771,17 @@ export function RecordScreen() {
    * it, and the worker trims the score to match — the same arrangement
    * `skip_long_rests` has, and for the same reason.
    */
-  const [chosenStartFrom, setChosenStartFrom] = useState<number | null>(null);
+  const [chosenStartFrom, setChosenStartFrom] = useState<number | null>(
+    params.startAt ?? null,
+  );
+  // Arriving again with a different `startAt` — the screen can still be
+  // mounted under the tabs — moves the start there too.
+  useEffect(() => {
+    if (params.startAt !== undefined) {
+      setChosenStartFrom(params.startAt);
+    }
+  }, [params.startAt]);
+  const insets = useSafeAreaInsets();
   const listenSchedule = useMemo(
     () => (heard ? scheduleScore(heard, targetBpm) : null),
     [heard, targetBpm],
@@ -624,6 +795,89 @@ export function RecordScreen() {
       ? chosenStartFrom
       : (startable[0] ?? 1);
   const setStartFrom = setChosenStartFrom;
+
+  /**
+   * The "Start from" sheet's named places — the top, where the last take
+   * stopped short, where it rushed — from the piece's most recent finished
+   * take. `startOptions` leaves out any the last take cannot answer.
+   */
+  const { data: history } = usePieceHistory(params.pieceId);
+  const lastTake = history?.recent[0] ?? null;
+  const startChoices = useMemo(
+    () => startOptions(startable, lastTake),
+    [startable, lastTake],
+  );
+  const [pickingStart, setPickingStart] = useState(false);
+  /** Bumped when the sheet picks a bar, so the score scrolls it into view. */
+  const [revealStart, setRevealStart] = useState(0);
+
+  /**
+   * A file the Upload screen queued with "Send for analysis", sent the moment
+   * this screen is back in focus — through `send`, the one path every take
+   * takes, so the wait, the failures and "Send it again" are the same for an
+   * uploaded file as for a recorded one. `takeQueuedPickedFile` gives it up
+   * once, so a second focus cannot send it twice.
+   */
+  const sendRef = useRef<typeof send | null>(null);
+  useFocusEffect(
+    useCallback(() => {
+      const queued = takeQueuedPickedFile(params.pieceId);
+      if (!queued) {
+        return;
+      }
+      setChosenStartFrom(queued.fromMeasure);
+      void sendRef.current?.({
+        audio: queued.file.audio,
+        filename: queued.file.filename,
+        contentType: queued.file.contentType,
+        fromMeasure: queued.fromMeasure,
+      });
+    }, [params.pieceId]),
+  );
+  // `send` is a function declaration, so it exists here; the ref is how the
+  // focus callback above reaches the current render's copy.
+  sendRef.current = send;
+
+  /** The first bar with a note in it, which is what the pre-flight compares to. */
+  const firstSoundingBar = startable[0] ?? null;
+
+  /**
+   * What the app can actually tell about this take before it is played.
+   *
+   * Recomputed every render rather than memoised: it is three comparisons over
+   * values already in hand, and a stale warning is worse than a cheap one.
+   */
+  const checks = preflight({
+    metronomeMode,
+    startFrom,
+    firstSoundingBar: firstSoundingBar ?? startFrom,
+    lastTakeHeardSound: lastTakeHadSound,
+    instrument,
+  });
+
+  /**
+   * Open it once, on a musician's first take, and only for a real warning.
+   *
+   * A ref rather than the position of the state, so a warning that appears
+   * later — the entry bar moved onto a rest, the metronome switched to audio —
+   * cannot throw a full screen over the music while somebody is setting up.
+   * They still reach it from "Before you record", which is the door that was
+   * always meant to be the way back in.
+   */
+  const offeredSetup = useRef(false);
+  useEffect(() => {
+    if (offeredSetup.current || practiceSetupSeen) {
+      return;
+    }
+    offeredSetup.current = true;
+    if (hasWarning(checks)) {
+      setShowSetup(true);
+    } else {
+      // Nothing to stop for, so the first take is not interrupted — and it
+      // does not ask again on the next one either.
+      preferences.setPracticeSetupSeen(true);
+    }
+  }, [checks, practiceSetupSeen]);
 
   /**
    * The piece as the take will actually be played: from the entry bar on.
@@ -647,6 +901,36 @@ export function RecordScreen() {
   const entryTimeSignature = openingTimeSignature(takeScore);
   const pulse = metronomePulse(entryTimeSignature);
   const perBar = pulse?.pulsesPerBar ?? null;
+
+  /**
+   * Where the beat says the musician is, for the mark on the page.
+   *
+   * **Only while recording**, never during the count-in: the count-in is
+   * beats before bar one, so a mark during it would sit on a bar nobody is
+   * playing yet and start by being wrong.
+   *
+   * `startable` is the bars that actually sound, in playing order, so its
+   * last entry is the last bar there is to point at. `playheadAt` returns
+   * null past it rather than pinning the mark to the final bar forever.
+   *
+   * **It advances at 100ms**, the rate `elapsedMs` already ticks at, which is
+   * about four percent of a bar at 92 BPM. Deliberately not given a faster
+   * clock of its own: the mark lives inside the engraved SVG, so every tick
+   * re-renders the notation, and a take is exactly the moment the JavaScript
+   * thread must stay free for the recorder. Whether the stepping is visible,
+   * and whether ten notation renders a second cost anything on a real phone,
+   * are both device questions - see the PR.
+   */
+  const playhead =
+    recording && perBar && targetBpm
+      ? playheadAt({
+          elapsedMs,
+          bpm: targetBpm,
+          beatsPerBar: perBar,
+          startFrom,
+          lastBar: startable[startable.length - 1] ?? startFrom,
+        })
+      : null;
   const metronomePlan = useMemo(
     () => buildMetronomePlan(takeScore, targetBpm),
     [takeScore, targetBpm],
@@ -710,8 +994,10 @@ export function RecordScreen() {
         audio: restored.audio,
         filename: restored.filename,
         resume: restored.resume,
+        capture: restored.capture,
       };
       setPendingTake(true);
+      holdForListening(restored.audio);
       if (restored.lastError) {
         setProblem(restored.lastError);
       }
@@ -752,7 +1038,6 @@ export function RecordScreen() {
       <ScreenContainer>
         <EmptyState
           title="Couldn't open this piece"
-          description="It may have been removed from your library."
           actionLabel="Back"
           onActionPress={goBack}
         />
@@ -767,12 +1052,7 @@ export function RecordScreen() {
     return (
       <ScreenContainer>
         <EmptyState
-          title={reading ? 'Sheet music is still being read' : 'Add sheet music before recording'}
-          description={
-            reading
-              ? 'Practice recording will be ready as soon as the notation appears.'
-              : 'InTempo needs the written notes and rests to align your take and produce an accurate analysis.'
-          }
+          title={reading ? 'Still reading the music' : 'Add the sheet music first'}
           actionLabel="Open piece"
           onActionPress={() =>
             navigation.replace('PieceDetail', { pieceId: piece.id })
@@ -785,7 +1065,20 @@ export function RecordScreen() {
   if (showSetup) {
     return (
       <PracticeSetup
-        title={piece.title}
+        checks={checks}
+        onResolve={(to) => {
+          // Both remedies live on the recording screen, so the way to offer
+          // them is to go there — with the metronome already switched, since
+          // that one has a single sensible answer and making a musician hunt
+          // for it is the reason nobody reads a warning twice.
+          if (to === 'metronome') {
+            preferences.setMetronomeMode('visual');
+          } else if (firstSoundingBar !== null) {
+            setStartFrom(firstSoundingBar);
+          }
+          preferences.setPracticeSetupSeen(true);
+          setShowSetup(false);
+        }}
         onBack={() => {
           if (practiceSetupSeen) {
             setShowSetup(false);
@@ -821,402 +1114,496 @@ export function RecordScreen() {
     return (
       <ScreenContainer
         scrollable={false}
-        contentStyle={styles.screen}
-        footer={
-          <RecordButton
-            active
-            countingIn
-            onPress={cancelCountIn}
-          />
-        }
+        bleed
+        contentStyle={styles.countInScreen}
       >
-        <PageHeader
-          eyebrow={piece.composer}
-          title={piece.title}
-          onBack={goBack}
-          // **The same words as every other phase of this screen.** It said
-          // "Cancel count-in" — which the record button below it also says, so
-          // a screen reader announced one label for two controls, and the
-          // chevron did something no other chevron in the app does.
-          backLabel="Back to the piece"
-        />
+        {/*
+          **The whole display, and nothing on it but the count**
+          (`redesign/RecordCountIn.dc.html`). This is read from across a room
+          by someone with an instrument already up, so everything that is not
+          the count goes and the numeral is the largest thing in the app.
 
+          **Light, where it used to invert.** The Counting In frame made this
+          the one dark moment on the screen; the redesign draws it on the
+          page's own ivory, and the owner pinned the app light (2026-09-23).
+          The numeral's size does the work the inversion did.
+        */}
         <View style={styles.countIn}>
-          <Text variant="sectionLabel" color="textSecondary">
-            {perBar === null ? 'Four-beat count-in' : 'One-bar count-in'}
-          </Text>
           <Text
-            variant="heroTitle"
-            style={styles.countInNumber}
-            accessibilityLiveRegion="polite"
+            variant="sectionLabel"
+            color="textTertiary"
+            style={styles.countInLabel}
+            accessibilityElementsHidden
           >
+            Count-in
+          </Text>
+          <Text style={styles.countInNumber} accessibilityLiveRegion="polite">
             {counted}
           </Text>
-          <Text variant="body" color="textSecondary" style={styles.countInCopy}>
-            {perBar === null ? 'Start after the count' : 'Start on the next downbeat'}
+          <BeatIndicator beat={metronome.beat} perBar={perBar} variant="count" />
+          <Text variant="body" style={styles.countInCopy}>
+            {perBar === null ? 'Play after four' : 'Play on the next downbeat'}
           </Text>
-          <BeatIndicator beat={metronome.beat} perBar={perBar} />
           {metronome.silent ? (
-            <Text variant="metadataSmall" color="textTertiary" style={styles.note}>
-              Haptics are off. Follow the visual count.
+            <Text variant="metadataSmall" color="textTertiary" style={styles.countInCopy}>
+              Haptics are off. Watch the count.
             </Text>
           ) : null}
+        </View>
+
+        {/*
+          One way out, and it is the only control on the screen: small and
+          low, because it is the thing *not* to press. A back chevron and a
+          cancel button would be two ways to do the same thing.
+        */}
+        <View style={[styles.countInFooter, { paddingBottom: 36 + insets.bottom }]}>
+          <Pressable
+            onPress={cancelCountIn}
+            accessibilityRole="button"
+            accessibilityLabel="Cancel count-in"
+            style={({ pressed }) => [styles.countInCancel, pressed && styles.countInCancelPressed]}
+          >
+            <Text variant="metadata" style={styles.countInCancelLabel}>
+              Cancel
+            </Text>
+          </Pressable>
         </View>
       </ScreenContainer>
     );
   }
 
   if (phase === 'analysing') {
+    /*
+      **Three things move here, and each of them is true.**
+
+      This was a title and one line of static text, held for the whole run —
+      about 150 seconds against the deployed instance. Nothing on it changed,
+      so it was indistinguishable from a hang, and that is what was reported.
+
+      The bar advances on legs the runner actually reports (`waitProgress`),
+      the clock counts real elapsed seconds, and the indicator says the app is
+      still asking. None of the three is a timer dressed as progress: where
+      there is no leg to place — an older deployment, a run not yet picked up —
+      the bar is *absent* rather than empty, because an empty bar claims "no
+      progress yet", which is both more than the app knows and the exact
+      reading this screen exists to avoid.
+
+      One dominant focal point (§3 law 4): the title. The rail is a hairline
+      the width of the text column, the clock is tertiary metadata, and the
+      long-wait line appears only when it has something to add.
+    */
+    const { label, through } = progressFor(analysisStage);
     return (
       <ScreenContainer scrollable={false} contentStyle={styles.centred}>
         <View>
           <Text variant="heroTitle">Listening back</Text>
           <Text variant="body" color="textSecondary" style={styles.subtitle}>
             {truncated
-              ? `Only the first ${Math.floor(keptSeconds / 60)} minutes were kept. Matching them against the score.`
-              : 'Matching what you played against the score.'}
+              ? `First ${Math.floor(keptSeconds / 60)} minutes kept. ${label}.`
+              : `${label}.`}
           </Text>
+          {through === null ? null : (
+            /*
+              **The role goes on the rail, not on a wrapper round the text.**
+              `role="progressbar"` with a label overrides its own content for a
+              screen reader, so wrapping the title and the line in one hid both
+              and announced a name instead. The rail carries the role and the
+              leg is in its name — `accessibilityValue` is dropped entirely by
+              react-native-web, checked on the built bundle, so nothing here
+              may depend on it — and the sentence above stays ordinary text
+              that is read as ordinary text.
+            */
+            <View
+              accessibilityRole="progressbar"
+              accessibilityLabel={`Analysing your take: ${label}`}
+              style={styles.waitTrack}
+            >
+              <View style={[styles.waitFill, { width: `${through * 100}%` }]} />
+            </View>
+          )}
+          <View style={styles.waitFoot}>
+            <ActivityIndicator size="small" color={colors.textTertiary} />
+            <Text variant="metadata" color="textTertiary">
+              {elapsedLabel(waitingMs)}
+            </Text>
+          </View>
+          {isTakingLong(waitingMs) ? (
+            <Text
+              variant="metadata"
+              color="textTertiary"
+              style={styles.subtitle}
+            >
+              Still going. Your take is safe.
+            </Text>
+          ) : null}
         </View>
       </ScreenContainer>
     );
   }
 
+  /**
+   * The redesign's Record screen (`redesign/RecordReady.dc.html`, 2026-09-23):
+   * the piece's title, the music in a white band that scrolls, and a fixed
+   * panel under it holding Listen, the three settings and the record button.
+   *
+   * **This retires the Sheet Up frame** (`DECISIONS.md`, 2026-09-16), in which
+   * the score filled the display and the settings lived on a sheet dragged
+   * over it. The owner's redesign gives each its own band instead: the music
+   * is never covered, so it needs no paging readout, and the record button
+   * sits in a panel that nothing moves — which was the lesson of 2026-09-20,
+   * kept.
+   *
+   * **During a take the panel changes, the frame does not.** The settings are
+   * written onto the take the moment it starts, so they give way to the clock,
+   * the beat and what the microphone hears; the record button stays exactly
+   * where it was, because it is reached for without looking (§3 law 7).
+   */
   return (
-    <ScreenContainer
-      // **Scrolls, because the footer can grow and this body cannot shrink.**
-      // The footer is a flex sibling of a `flex: 1` content view, so every
-      // line the problem message gains is a line taken off the body — whose
-      // rows have fixed heights and therefore clip rather than reflow. On
-      // 2026-09-12 a four-line microphone failure sliced "Recording tips" in
-      // half on a real phone.
-      //
-      // The two other states on this screen stay non-scrolling on purpose:
-      // they hold a title and a control, and nothing can push them over a
-      // viewport. This one holds a tempo stepper, four rows and a message
-      // whose length is decided by whatever the browser refused.
-      //
-      // The record button does not move: it is in the footer, which sits
-      // outside the scroll area and keeps the thumb zone `CLAUDE.md` §3 law 7
-      // asks for.
-      contentStyle={styles.screen}
-      footer={
-        <View style={styles.footer}>
-          {footerNote ? (
-            <Text
-              variant="metadataSmall"
-              color="textSecondary"
-              style={styles.problem}
-            >
-              {footerNote}
-            </Text>
-          ) : null}
+    <ScreenContainer scrollable={false} bleed contentStyle={styles.stage}>
+      <View style={styles.header}>
+        <BackLink label="Back to the piece" onPress={goBack} />
+        <View style={styles.titleRow}>
+          <Text variant="heroTitle" style={styles.title} numberOfLines={2}>
+            {piece.title}
+          </Text>
           {/*
-            Which build is saying this, and from where.
-
-            **Shown only beside a failure**, never as furniture — `CLAUDE.md`
-            §3 law 10. On a working screen it is noise; on a failing one it is
-            the difference between a report worth acting on and another round
-            of guessing.
-
-            2026-09-13 is what it cost to not have it: the microphone fix
-            shipped, the phone still failed, and nobody could say whether it
-            was running the new bundle. A stale cache, a home-screen app
-            resumed rather than relaunched, and a test taken before the deploy
-            are three different answers that look identical from here. The
-            host is the other half — the owner had been comparing a branch
-            preview against production without either of us realising the two
-            were different origins carrying different code.
+            The two doors that are not settings — upload a take you already
+            have, and the pre-flight checks. Gone during a take, like every
+            other control that cannot change it.
           */}
-          {footerNote && marker ? (
-            <Text
-              variant="metadataSmall"
-              color="textTertiary"
-              style={styles.marker}
+          {!capturing ? (
+            <Pressable
+              onPress={() => setShowMore(true)}
+              accessibilityRole="button"
+              accessibilityLabel="More"
+              style={({ pressed }) => [styles.more, pressed && styles.morePressed]}
             >
-              {marker}
-            </Text>
-          ) : null}
-          {/*
-            The page's own remedy, offered rather than described.
-
-            The sentence above says the document needs reloading; before this
-            the only reload it named was "pull down to refresh", on a screen
-            with `scrollable={false}`, inside a home-screen app with no address
-            bar. Both routes were absent. This one is the page reloading
-            itself, which has always been possible — see
-            `lib/platform/reloadPage.ts`.
-          */}
-          {canReload ? (
-            <SecondaryButton
-              label="Reload and try again"
-              onPress={() => {
-                reloadPage();
-              }}
-              style={styles.permissionAction}
-            />
-          ) : null}
-          {microphoneBlocked && Platform.OS !== 'web' ? (
-            <SecondaryButton
-              label="Open microphone settings"
-              onPress={() => void openMicrophoneSettings()}
-              style={styles.permissionAction}
-            />
-          ) : null}
-          {/*
-            Offered only while a take is actually being held, so the control
-            appears exactly when the sentence above it says the recording is
-            still here. A quota refusal keeps no take and shows no button —
-            there is nothing a retry would do but fetch the same refusal.
-          */}
-          {pendingTake ? (
-            <SecondaryButton
-              label="Send it again"
-              onPress={() => {
-                const take = unsent.current;
-                if (take) {
-                  void send(take);
-                }
-              }}
-              style={styles.retry}
-            />
-          ) : null}
-          <RecordButton
-            active={recording}
-            countingIn={false}
-            busy={isStarting}
-            disabled={!recording && Boolean(limitMessage)}
-            onPress={() => void (recording ? stop() : start())}
-          />
-        </View>
-      }
-    >
-      <PageHeader
-        eyebrow={piece.composer}
-        title={piece.title}
-        onBack={goBack}
-        backLabel="Back to the piece"
-      />
-
-      <View style={styles.body}>
-        {/*
-          The tempo is locked once recording starts: the analysis compares the
-          take against this number, so changing it mid-take would invalidate
-          everything already played.
-        */}
-        <View style={styles.tempo}>
-          <TempoStepper
-            label="Target tempo"
-            bpm={displayedBpm}
-            unitLabel={tempoUnitLabel(tempoBeatUnit)}
-            minBpm={displayedRange.min}
-            maxBpm={displayedRange.max}
-            onChange={(next) =>
-              practiceTempo.set(
-                params.pieceId,
-                quarterBpmFromDisplay(next, tempoBeatUnit),
-              )
-            }
-            disabled={recording}
-          />
-
-          {markingBpm !== null && marking ? (
-            <Text
-              variant="metadataSmall"
-              color="textSecondary"
-              style={styles.bassNote}
-            >
-              The page is marked {marking} and gives no metronome mark. This is
-              what that usually means — move it to what you play.
-            </Text>
-          ) : null}
-
-          {instrument === 'double_bass' ? (
-            <Text
-              variant="metadataSmall"
-              color="textSecondary"
-              style={styles.bassNote}
-            >
-              Double-bass detection is on. Keep the microphone uncovered and
-              give bowed attacks a clear start.
-            </Text>
-          ) : null}
-
-          {/*
-            Locked with the tempo once recording starts: the mode is written
-            onto the take, so changing it mid-way would mislabel what was
-            actually playing. In visual mode the row it occupies becomes the
-            metronome itself — the same height, so nothing above shifts when
-            the take begins.
-          */}
-          {recording && metronomeMode === 'visual' ? (
-            <BeatIndicator beat={metronome.beat} perBar={perBar} />
+              <MoreVertical size={ICON_SIZE.lg} strokeWidth={ICON_STROKE_WIDTH} color={colors.textSecondary} />
+            </Pressable>
           ) : (
-          <Pressable
-            onPress={toggleMetronome}
-            disabled={recording}
-            accessibilityRole="switch"
-            // The ARIA props rather than `accessibilityState`: react-native-web
-            // maps these through to the DOM, and drops `accessibilityState`'s
-            // `checked` entirely, so the web build would announce a switch with
-            // no on or off. On native both spellings land in the same place.
-            aria-checked={metronomeMode !== 'off'}
-            aria-disabled={recording}
-            accessibilityLabel="Metronome"
+            // The slot stays, empty, so the title does not re-wrap — and move
+            // the music under it — the moment a take begins.
+            <View style={styles.more} />
+          )}
+        </View>
+      </View>
+
+      {heard ? (
+        <ScoreScroll
+          score={heard}
+          bars={startable}
+          startFrom={startFrom}
+          onStartFromChange={setStartFrom}
+          playhead={playhead}
+          revealSignal={revealStart}
+          // The entry bar is written onto the take, so it locks with the
+          // tempo and the mode the moment recording starts.
+          disabled={recording || isStarting}
+        />
+      ) : null}
+
+      <View style={[styles.panel, { paddingBottom: spacing['2xl'] + insets.bottom }]}>
+        {!capturing && heard ? (
+          <>
+            <ListenPlayer
+              score={heard}
+              bpm={targetBpm}
+              startFrom={startFrom}
+              disabled={isStarting}
+            />
+            <View style={styles.playerGap} />
+
+            {/*
+              **The tempo is chosen on its own screen**, and this only shows
+              what was chosen — the redesign's split. `practiceTempo` is the
+              shared state both read, so coming back shows the new number with
+              no hand-off.
+            */}
+            <PillRow
+              label="Tempo"
+              value={`${displayedBpm} ${tempoUnitLabel(tempoBeatUnit)}`}
+              chevron="right"
+              onPress={() => navigation.navigate('Tempo', { pieceId: params.pieceId })}
+              accessibilityLabel={`Tempo ${displayedBpm} ${tempoUnitLabel(tempoBeatUnit)}. Change it`}
+            />
+            {/*
+              **One bar for both**, which is what makes it safe to say so. The
+              take carries this bar to the server, which trims the score before
+              building its timeline — so hearing the passage and recording it
+              start in the same place, and the analysis is told which.
+            */}
+            <PillRow
+              // The words say the bar governs the take — `entryCopy`.
+              label={entryRowLabel('take')}
+              value={`Bar ${startFrom}`}
+              chevron="down"
+              onPress={() => setPickingStart(true)}
+              accessibilityLabel={entryAccessibilityLabel('take', startFrom)}
+            />
+            <PillRow
+              label="Metronome"
+              value={metronomeValueLabel(metronomeMode)}
+              chevron="down"
+              onPress={() => setPickingMetronome(true)}
+              accessibilityLabel={`Metronome ${metronomeValueLabel(metronomeMode)}. Choose how the beat is marked`}
+              last={skippable === 0}
+            />
+            {/*
+              Only where there is something to skip — a control that is always
+              there and does nothing on most pieces teaches a musician to stop
+              reading the controls. The redesign does not draw it because its
+              sample piece has no long rests; a piece that does needs it, or the
+              take is judged against rests it skipped.
+            */}
+            {skippable > 0 ? (
+              <View style={styles.lastRow}>
+                <ToggleRow
+                  label={`Skip ${skippable} ${skippable === 1 ? 'bar' : 'bars'} of rest`}
+                  value={skipRests}
+                  onChange={setSkipRests}
+                />
+              </View>
+            ) : null}
+
+            {/*
+              **A feature named in the settings and connected to nothing was
+              worse than a missing feature**: haptics off in Profile with the
+              mode set to haptic marks no beat at all.
+            */}
+            {metronome.silent ? (
+              <Text variant="caption" color="textTertiary" style={styles.note}>
+                Haptics are off in Profile, so nothing marks the beat.
+              </Text>
+            ) : null}
+          </>
+        ) : null}
+
+        {capturing ? (
+          <View style={styles.takeStatus}>
+            {activeRest ? (
+              <RestCue state={activeRest} />
+            ) : (
+              <Text
+                variant="screenTitle"
+                color={elapsedMs > 0 || recording || countingIn ? 'textPrimary' : 'textTertiary'}
+                style={styles.timer}
+              >
+                {formatElapsed(elapsedMs)}
+              </Text>
+            )}
+            {recording && metronomeMode === 'visual' ? (
+              <BeatIndicator beat={metronome.beat} perBar={perBar} />
+            ) : null}
+            {/*
+              What the panel says while the microphone is open —
+              `lib/record/takeStatus.ts`, where it is tested, including the
+              thing it must never say. The detector is amplitude-invariant
+              (`TUNING_LOG.md`, 2026-09-02), so a screen that comments on level
+              is asking for something that changes nothing.
+            */}
+            {micLine.line ? (
+              <Text
+                variant="metadataSmall"
+                color={micLine.wrong ? 'textPrimary' : 'textSecondary'}
+              >
+                {micLine.line}
+              </Text>
+            ) : null}
+          </View>
+        ) : null}
+
+        {/*
+          **The one failure the app cannot fix gets directions, not a
+          sentence.** A refused microphone is followed with a permissions
+          panel open on top of the app, a line at a time — so it is the one
+          place a numbered list earns its keep. The spoken line is the same
+          words, from `microphonePermissionRecovery`.
+        */}
+        {microphoneBlocked && visibleProblem ? (
+          <View
+            accessible
+            accessibilityLabel={microphoneRecovery.message}
+            style={styles.problem}
+          >
+            <Text variant="metadataSmall" color="textSecondary">
+              {microphoneRecovery.headline}
+            </Text>
+            {microphoneRecovery.steps.map((step, index) => (
+              <View key={step} style={styles.step}>
+                <Text variant="metadataSmall" color="textTertiary" style={styles.stepNumber}>
+                  {index + 1}
+                </Text>
+                <Text variant="metadataSmall" color="textSecondary" style={styles.stepText}>
+                  {step}
+                </Text>
+              </View>
+            ))}
+          </View>
+        ) : visibleProblem ? (
+          <Text variant="metadataSmall" color="textSecondary" style={styles.problem}>
+            {visibleProblem}
+          </Text>
+        ) : null}
+
+        {/*
+          Which build is saying this, shown only beside a failure — on a
+          working screen it is noise, on a failing one it is the difference
+          between a report worth acting on and another round of guessing.
+        */}
+        {visibleProblem && marker ? (
+          <Text variant="caption" color="textTertiary" style={styles.marker}>
+            {marker}
+          </Text>
+        ) : null}
+
+        {canReload ? (
+          <SecondaryButton
+            label="Reload and try again"
+            onPress={() => {
+              reloadPage();
+            }}
+            style={styles.action}
+          />
+        ) : null}
+        {microphoneBlocked && Platform.OS !== 'web' ? (
+          <SecondaryButton
+            label="Open microphone settings"
+            onPress={() => void openMicrophoneSettings()}
+            style={styles.action}
+          />
+        ) : null}
+
+        {/*
+          **Proof, not a claim.** "Your take is safe on this device" is the
+          sentence a musician most needs to believe after a failed upload; a
+          take they can play is the same thing demonstrated.
+        */}
+        {pendingTake && heldUrl ? (
+          <HeldTakePlayer url={heldUrl} style={styles.action} />
+        ) : null}
+        {pendingTake ? (
+          <SecondaryButton
+            label="Send it again"
+            onPress={() => {
+              const take = unsent.current;
+              if (take) {
+                void send(take);
+              }
+            }}
+            style={styles.action}
+          />
+        ) : null}
+
+        <View style={styles.recordGap} />
+        <RecordButton
+          active={recording}
+          countingIn={false}
+          busy={isStarting}
+          disabled={!recording && Boolean(limitMessage)}
+          onPress={() => void (recording ? stop() : start())}
+        />
+
+        {/*
+          The quota, as a standing note under the button rather than a
+          warning: nothing about it changes what a musician does in the next
+          five minutes. The failure half of it is `visibleProblem` above.
+        */}
+        {!capturing && lastFreeMessage ? (
+          <Text variant="caption" color="textTertiary" style={styles.quota}>
+            {lastFreeMessage}
+          </Text>
+        ) : null}
+      </View>
+
+      <StartFromSheet
+        visible={pickingStart}
+        options={startChoices}
+        startFrom={startFrom}
+        onPick={(bar) => {
+          setStartFrom(bar);
+          setRevealStart((count) => count + 1);
+          setPickingStart(false);
+        }}
+        onClose={() => setPickingStart(false)}
+      />
+      {/*
+        The two doors that do not fit in the column, in the row grammar of the
+        ones that do.
+      */}
+      <BottomSheet
+        visible={showMore}
+        onClose={() => setShowMore(false)}
+        title="More"
+      >
+        <LinkRow
+          label="Upload a recording"
+          divided={false}
+          onPress={() => {
+            setShowMore(false);
+            void openUpload();
+          }}
+          hint={ACCEPTED_LABEL}
+        />
+        <LinkRow
+          label="Before you record"
+          onPress={() => {
+            setShowMore(false);
+            setShowSetup(true);
+          }}
+          hint="Checks for this take"
+        />
+      </BottomSheet>
+
+      {/*
+        Every way to mark the beat, on the screen that needs it. Before this
+        the mode could only be set in Profile.
+      */}
+      <BottomSheet
+        visible={pickingMetronome}
+        onClose={() => setPickingMetronome(false)}
+        title="Metronome"
+      >
+        {/*
+          **Rows that give, like every other choice list in the app.** These
+          were bare `Pressable`s with a background swap and nothing else: no
+          scale, no tick, on the one control whose whole job is to be chosen
+          between four ways. A choice that looks identical during the press
+          reads as dead (§3, "a tap gets an immediate response").
+        */}
+        {metronomeChoices().map((choice) => (
+          <PressableScale
+            key={choice.mode}
+            activeScale={0.99}
+            onPress={() => {
+              impact(ImpactFeedbackStyle.Light);
+              setPickingMetronome(false);
+              preferences.setMetronomeMode(choice.mode);
+            }}
+            accessibilityRole="button"
+            accessibilityState={{ selected: choice.mode === metronomeMode }}
+            aria-pressed={choice.mode === metronomeMode}
+            accessibilityLabel={`${choice.label}. ${choice.detail}`}
             style={({ pressed }) => [
-              styles.metronome,
+              styles.metronomeOption,
               pressed && styles.metronomePressed,
             ]}
           >
             <Text
-              variant="metadataSmall"
-              // Ink when live, metadata grey when locked during a take. It
-              // was gold, because gold was what a tappable label looked like
-              // everywhere in the app — but at 13px the accent is 3.54:1,
-              // under the 4.5:1 floor, so nothing is gold text any more. The
-              // word still carries on or off; the weight of the colour says
-              // whether the line does anything.
-              color={recording ? 'textTertiary' : 'textPrimary'}
+              variant="body"
+              color={choice.mode === metronomeMode ? 'accentText' : 'textPrimary'}
             >
-              {METRONOME_LABELS[metronomeMode]}
+              {choice.label}
             </Text>
-          </Pressable>
-          )}
-
-          {/*
-            Only where there is something to skip — a control that is always
-            there and does nothing on most pieces teaches a musician to stop
-            reading the controls. It names the number of bars, because "skip
-            long rests" is not a question anybody can answer about a page they
-            have not counted.
-
-            Locked with the tempo and the mode once recording starts, and for a
-            stronger reason than either: it changes what the analysis compares
-            the take against, so flipping it mid-take would mean the first half
-            and the second half were played against different pieces.
-          */}
-          {skippable > 0 ? (
-            <Pressable
-              onPress={() => setSkipRests((on) => !on)}
-              disabled={recording}
-              accessibilityRole="switch"
-              aria-checked={skipRests}
-              aria-disabled={recording}
-              accessibilityLabel="Skip long rests"
-              style={({ pressed }) => [
-                styles.metronome,
-                pressed && styles.metronomePressed,
-              ]}
-            >
-              <Text
-                variant="metadataSmall"
-                color={recording ? 'textTertiary' : 'textPrimary'}
-              >
-                {skipRests
-                  ? `Skipping ${skippable} bars of rest`
-                  : `Skip ${skippable} bars of rest`}
-              </Text>
-            </Pressable>
-          ) : null}
-
-          {/*
-            A mode that can't produce anything has to say so. Haptics off in
-            the profile silences the haptic metronome completely, and a
-            metronome you can't perceive is indistinguishable from the bug this
-            feature replaced — stored, displayed, connected to nothing.
-          */}
-          {metronome.silent ? (
             <Text
               variant="metadataSmall"
-              color="textTertiary"
-              style={styles.note}
+              color="textSecondary"
+              style={styles.metronomeOptionDetail}
             >
-              Haptics are turned off in your profile, so nothing is marking the
-              beat.
+              {choice.detail}
             </Text>
-          ) : null}
-
-          <ListenButton
-            // **What you are about to play**, which is the whole point of
-            // listening before a take. With the rests skipped it has to play
-            // them skipped, or the preview rehearses a different piece from
-            // the one the metronome is about to count and the analysis is
-            // about to judge.
-            score={heard}
-            bpm={targetBpm}
-            fromMeasure={startFrom}
-            // Silenced the moment a take starts: anything through the speaker
-            // lands in the microphone as phantom onsets (§4).
-            disabled={recording || isStarting}
-          />
-
-          {/* **One bar for both**, which is what makes it safe to say so. The
-              take carries this bar to the server, which trims the score before
-              building its timeline — so hearing the passage and recording it
-              now start in the same place, and the analysis is told which. */}
-          <PlaybackSettings
-            entry="take"
-            score={heard}
-            bars={startable}
-            fromMeasure={startFrom}
-            onFromMeasureChange={setStartFrom}
-            bpm={targetBpm}
-            beatUnit={tempoBeatUnit}
-            disabled={recording}
-          />
-
-          {!recording ? (
-            <Pressable
-              onPress={() => setShowSetup(true)}
-              accessibilityRole="button"
-              accessibilityLabel="Open recording tips"
-              style={({ pressed }) => [
-                styles.metronome,
-                pressed && styles.metronomePressed,
-              ]}
-            >
-              <Text variant="metadataSmall" color="textPrimary">
-                Recording tips
-              </Text>
-            </Pressable>
-          ) : null}
-        </View>
-
-        {activeRest ? (
-          <RestCue state={activeRest} />
-        ) : (
-          <Text
-            variant="screenTitle"
-            /*
-             * **Ink while it is counting, quiet while it reads 00:00.**
-             *
-             * Before a take the screen had two things set in its largest type
-             * — the tempo and a timer showing zero — plus the record button, so
-             * the eye had three places to land and design law 4 asks for one.
-             * The timer is the one carrying no information yet.
-             *
-             * Dimmed rather than removed, and that is the whole point. `body`
-             * distributes with `space-evenly` and this node reserves the height
-             * the running timer needs; taking it out redistributes the screen
-             * and everything above it moves **at the instant the count-in
-             * starts** — when a musician has an instrument up and is watching
-             * for the downbeat. Measured: removing it leaves a visible void
-             * between the settings and the button, which is a worse trade than
-             * the numeral it removes.
-             */
-            color={elapsedMs > 0 || recording || countingIn ? 'textPrimary' : 'textTertiary'}
-            style={styles.timer}
-          >
-            {formatElapsed(elapsedMs)}
-          </Text>
-        )}
-        {capturing ? (
-          <Text variant="metadataSmall" color="textSecondary">
-            {hasInputSignal
-              ? 'Microphone: audio received'
-              : 'Microphone: waiting for sound'}
-          </Text>
-        ) : null}
-      </View>
+          </PressableScale>
+        ))}
+      </BottomSheet>
 
       {/*
         Only this view can raise it: the count-in leaves outright, and by
@@ -1345,74 +1732,141 @@ function RecordButton({
               />
             ) : (
               <Mic
-                size={ICON_SIZE.lg}
+                size={ICON_SIZE.xl}
                 strokeWidth={ICON_STROKE_WIDTH}
                 color={colors.actionText}
               />
             )}
           </View>
-          <Text variant="metadata">{label}</Text>
+          <Text variant="metadata" color="textSecondary">
+            {label}
+          </Text>
         </>
       )}
     </PressableScale>
   );
 }
 
-const RECORD_SIZE = 88;
+/** The redesign's record disc: 80pt, a clear step down from the old 88. */
+const RECORD_SIZE = 80;
 
 const styles = StyleSheet.create({
-  screen: {
-    // **`flexGrow`, not `flex`.** This is a `contentContainerStyle` now, and
-    // `flex: 1` on one pins the content to exactly the viewport height: it
-    // cannot report being taller than the box that holds it, so the children
-    // spill out and are clipped while the ScrollView believes everything fits.
-    //
-    // Measured rather than reasoned about, after the fix for the clipping did
-    // not clip any less. `onContentSizeChange` reported **495 against a 495
-    // viewport** while the DOM's own `scrollHeight` was **518** — the
-    // ScrollView was being told its content was exactly as tall as itself.
-    // That is one cause for both halves of what shipped: nothing scrolled, and
-    // `measureOverflow` could never be true, so the hairline that marks
-    // content passing under the footer never appeared and the cut looked like
-    // breakage rather than like a fold.
-    //
-    // `flexGrow: 1` fills the screen when the content is short — which is what
-    // the old value was there for — and lets it grow past it when it is not.
-    flexGrow: 1,
-    // The container's standard bottom padding is for content that ends above a
-    // tab bar. Here the footer owns the bottom edge, so that padding only
-    // shows up as extra air under the timer — which is exactly the gap that
-    // has to match the two above it.
+  /**
+   * Header, the music's band, the panel — a column, top to bottom.
+   *
+   * `paddingBottom: 0` takes back the container's own bottom inset: the panel
+   * runs to the bottom edge and carries `insets.bottom` itself, so the home
+   * indicator sits on the panel rather than on a strip of page under it.
+   */
+  stage: {
+    flex: 1,
     paddingBottom: 0,
+  },
+  header: {
+    paddingTop: 14,
+    paddingHorizontal: spacing['2xl'],
+    paddingBottom: spacing.md,
+  },
+  titleRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: spacing.sm,
+  },
+  title: {
+    flex: 1,
+    minWidth: 0,
+  },
+  // A bare glyph, not a ringed button: it is secondary to the title beside
+  // it. Flush with the margin, so its 44pt target reaches past it.
+  more: {
+    width: MIN_TOUCH_TARGET,
+    height: MIN_TOUCH_TARGET,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginRight: -10,
+    marginTop: -6,
+  },
+  morePressed: {
+    opacity: 0.55,
+  },
+  /**
+   * The panel under the music: `panel`, a step warmer than a card, with a
+   * hairline where it meets the score. It is what the thumb reaches, so the
+   * record button lives here and nothing ever moves it.
+   */
+  panel: {
+    backgroundColor: colors.panel,
+    borderTopWidth: BORDER_WIDTH,
+    borderTopColor: colors.border,
+    paddingTop: spacing.lg,
+    paddingHorizontal: spacing['2xl'],
+  },
+  playerGap: {
+    height: 14,
+  },
+  lastRow: {
+    borderBottomWidth: BORDER_WIDTH,
+    borderBottomColor: colors.border,
+  },
+  recordGap: {
+    height: 10,
+  },
+  /** During a take, in place of the settings: the clock, the beat, the mic. */
+  takeStatus: {
+    alignItems: 'center',
+    gap: spacing.md,
+    paddingBottom: spacing.md,
+  },
+  action: {
+    marginTop: spacing.md,
   },
   centred: {
     justifyContent: 'center',
   },
-  body: {
+  /** The count-in: the page's own ground, the count centred on it. */
+  countInScreen: {
     flex: 1,
-    // Distributed rather than centred with a fixed gap. Centring a block in
-    // leftover space makes the two voids around it whatever happens to be
-    // left, which is how one gap ended up three times the other. This way the
-    // interval above the tempo, between it and the timer, and below the timer
-    // are the same measure, and they all scale together on a shorter phone.
-    justifyContent: 'space-evenly',
-  },
-  tempo: {
-    alignItems: 'center',
-    gap: spacing.md,
+    paddingBottom: 0,
   },
   countIn: {
     flex: 1,
     alignItems: 'center',
     justifyContent: 'center',
+    gap: 26,
+    paddingHorizontal: spacing['2xl'],
   },
+  countInLabel: {
+    letterSpacing: 0.6,
+  },
+  // The largest thing in the app, and the only thing on the screen that
+  // size: it is read from a music stand.
   countInNumber: {
-    marginTop: spacing.xl,
+    fontFamily: fontFamily.serifRegular,
+    fontSize: 132,
+    lineHeight: 120,
+    letterSpacing: -4,
+    color: colors.textPrimary,
     fontVariant: ['tabular-nums'],
   },
   countInCopy: {
-    marginTop: spacing.sm,
-    marginBottom: spacing.xl,
+    textAlign: 'center',
+  },
+  countInFooter: {
+    alignItems: 'center',
+  },
+  countInCancel: {
+    height: MIN_TOUCH_TARGET,
+    paddingHorizontal: 18,
+    borderRadius: MIN_TOUCH_TARGET / 2,
+    borderWidth: BORDER_WIDTH,
+    borderColor: colors.borderStrong,
+    justifyContent: 'center',
+  },
+  countInCancelPressed: {
+    backgroundColor: colors.surfacePressed,
+  },
+  countInCancelLabel: {
+    fontFamily: fontFamily.sansMedium,
   },
   restCue: {
     width: '100%',
@@ -1442,10 +1896,6 @@ const styles = StyleSheet.create({
   restEntry: {
     textAlign: 'center',
   },
-  bassNote: {
-    maxWidth: 320,
-    textAlign: 'center',
-  },
   timer: {
     textAlign: 'center',
     fontVariant: ['tabular-nums'],
@@ -1453,49 +1903,105 @@ const styles = StyleSheet.create({
   subtitle: {
     marginTop: spacing.md,
   },
-  metronome: {
-    // A 44pt row rather than a line of text, negative-margined back so the
-    // stack above doesn't move to accommodate the touch target.
-    minHeight: 44,
+  /**
+   * The wait's progress rail.
+   *
+   * A hairline, not a bar with a border and a radius: §3 law 6 keeps rounded
+   * containers and borders for exceptions, and this is one line under some
+   * text. It takes the text column's width so it reads as belonging to the
+   * sentence above rather than as a component dropped beneath it.
+   */
+  waitTrack: {
+    marginTop: spacing.lg,
+    height: BORDER_WIDTH * 3,
+    backgroundColor: colors.border,
+    overflow: 'hidden',
+  },
+  waitFill: {
+    height: '100%',
+    backgroundColor: colors.textSecondary,
+  },
+  /** The clock and the live indicator, on one line under the rail. */
+  waitFoot: {
+    marginTop: spacing.md,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.sm,
+  },
+  /**
+   * The ruled row `PlaybackSettings` already draws for "Start at", because
+   * this is the same kind of thing: a setting whose value is a word and whose
+   * control opens. Consistency is the affordance — someone who has tapped one
+   * of these knows this one does something, which the bare label it replaces
+   * could not say once its colour had to go for contrast.
+   */
+  metronomeOption: {
+    paddingVertical: spacing.sm,
+    minHeight: MIN_TOUCH_TARGET,
     justifyContent: 'center',
-    paddingHorizontal: spacing.md,
-    marginVertical: -spacing.md,
-    borderRadius: radii.sm,
+  },
+  metronomeOptionDetail: {
+    marginTop: 2,
   },
   metronomePressed: {
     backgroundColor: colors.surfacePressed,
   },
-  footer: {
-    alignItems: 'center',
+  step: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: spacing.sm,
+    marginTop: spacing.xs,
   },
-  retry: {
-    marginBottom: spacing.md,
+  stepNumber: {
+    // A fixed column so the three steps' text lines up rather than stepping in
+    // and out with the width of the numeral.
+    width: spacing.md,
+    textAlign: 'right',
+    fontVariant: ['tabular-nums'],
   },
-  permissionAction: {
-    marginBottom: spacing.md,
+  stepText: {
+    flex: 1,
   },
   problem: {
     textAlign: 'center',
-    marginBottom: spacing.xl,
+    marginTop: spacing.sm,
+  },
+  /**
+   * Ranged left with the rows it sits under, not centred.
+   *
+   * It was centred, which under a list whose every label starts at the same
+   * left margin reads as a separate remark rather than as the footnote on the
+   * list it is a footnote on (§3 law 5: consistent horizontal margins).
+   */
+  quota: {
+    marginTop: spacing.md,
+    textAlign: 'center',
   },
   // Tucked under the message it belongs to, not spaced as a sibling: it is a
   // footnote on the failure above, and reads as one.
   marker: {
     textAlign: 'center',
-    marginTop: -spacing.lg,
-    marginBottom: spacing.xl,
+    marginTop: spacing.xs,
   },
+  /** Under the row it qualifies, ranged left with it. See `quota`. */
   note: {
-    textAlign: 'center',
+    marginTop: spacing.sm,
   },
+  /*
+   * **No margin of its own any more, and that is the third time this has
+   * changed for the same reason.** It was 40pt to lift the control off the
+   * bottom edge of the screen; then 16pt, when the button was inside the sheet
+   * with settings under it and the margin had become a gap before the next
+   * row. It is the last thing in the take bar now, so the space below it is
+   * the bar's own `paddingBottom` — which also carries `insets.bottom`, and is
+   * the only figure here that knows how tall this phone's home indicator is.
+   *
+   * A margin here would be added to that one and could only be wrong on some
+   * device. One owner for one gap.
+   */
   control: {
     alignItems: 'center',
-    gap: spacing.md,
-    // Lifted off the bottom edge. The safe-area inset below this only keeps the
-    // control clear of the home indicator, which is a different question from
-    // where a thumb actually rests — that is around a sixth of the screen up,
-    // not against the edge.
-    marginBottom: spacing['4xl'],
+    gap: 7,
   },
   controlDisabled: {
     opacity: disabledOpacity,

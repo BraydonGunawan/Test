@@ -1,15 +1,17 @@
 import { createBottomTabNavigator } from '@react-navigation/bottom-tabs';
 import { createNativeStackNavigator } from '@react-navigation/native-stack';
 import { useIsFocused } from '@react-navigation/native';
+import { useQueryClient } from '@tanstack/react-query';
 import { useEffect, useRef, type ReactNode } from 'react';
 import { Animated, Platform, StyleSheet, View, type ViewStyle } from 'react-native';
 
+import { useArrival } from '../data/arrival';
 import { useAuthStatus } from '../data/auth/useAuthStatus';
 import { useMe } from '../data/hooks/useMe';
+import { prefetchCurrentPiece } from '../data/hooks/usePieces';
 import { preferences } from '../data/preferences';
 import { EASE_OUT, colors, motion } from '../design';
 import { shouldOnboard } from '../lib/onboarding';
-import { useApplyOnboardingDraft } from '../data/hooks/useApplyOnboardingDraft';
 import { useReducedMotion } from '../lib/useReducedMotion';
 import { AcknowledgementsScreen } from '../screens/account/AcknowledgementsScreen';
 import { AccountStartupScreen } from '../screens/account/AccountStartupScreen';
@@ -20,7 +22,7 @@ import { ExportDataScreen } from '../screens/account/ExportDataScreen';
 import { LegalScreen } from '../screens/legal/LegalScreen';
 import { HelpScreen } from '../screens/account/HelpScreen';
 import { AddPieceScreen } from '../screens/addPiece/AddPieceScreen';
-import { SignedOutFlow } from '../screens/auth/SignedOutFlow';
+import { AuthScreen } from '../screens/auth/AuthScreen';
 import { SetPasswordScreen } from '../screens/auth/SetPasswordScreen';
 import { CapturedPagesScreen } from '../screens/capturedPages/CapturedPagesScreen';
 import { InsightsScreen } from '../screens/insights/InsightsScreen';
@@ -28,10 +30,15 @@ import { WarmupScreen } from '../screens/warmup/WarmupScreen';
 import { LibraryScreen } from '../screens/library/LibraryScreen';
 import { PieceDetailScreen } from '../screens/pieceDetail/PieceDetailScreen';
 import { MeasureEditScreen } from '../screens/measureEdit/MeasureEditScreen';
+import { ProofReadScreen } from '../screens/proofRead/ProofReadScreen';
+import { OnboardingDone } from '../screens/onboarding/OnboardingDone';
 import { OnboardingScreen } from '../screens/onboarding/OnboardingScreen';
 import { PieceScoreScreen } from '../screens/pieceScore/PieceScoreScreen';
 import { RecordScreen } from '../screens/record/RecordScreen';
+import { TempoScreen } from '../screens/tempo/TempoScreen';
+import { UploadRecordingScreen } from '../screens/upload/UploadRecordingScreen';
 import { ProfileScreen } from '../screens/profile/ProfileScreen';
+import { ScannerScreen } from '../screens/scanner/ScannerScreen';
 import { TodayScreen } from '../screens/today/TodayScreen';
 import { TranscribeScreen } from '../screens/transcribe/TranscribeScreen';
 import { TranscriptionReviewScreen } from '../screens/transcriptionReview/TranscriptionReviewScreen';
@@ -204,7 +211,7 @@ export function RootNavigator() {
   }
 
   if (status === 'signedOut') {
-    return <SignedOutFlow />;
+    return <AuthScreen />;
   }
 
   // A reset link establishes a real session, so this would otherwise read as
@@ -252,15 +259,15 @@ function SignedInApp() {
     preferences.adoptAccountInstrument(me?.instrument);
   }, [me?.instrument]);
 
-  /*
-   * The answers given before this account existed, put on it now that it does.
-   *
-   * Onboarding runs ahead of the sign-up form, and creating an account returns
-   * no session — so the answers waited on the device through a confirmation
-   * link. This is where they land. Above the early returns for the same reason
-   * as the effect above it.
-   */
-  const applyingDraft = useApplyOnboardingDraft(me);
+  // Today's piece, asked for alongside the account rather than after the gate
+  // below opens (`prefetchCurrentPiece`). Once per sign-in: this component
+  // mounts with the session and unmounts when it ends.
+  const queryClient = useQueryClient();
+  useEffect(() => {
+    prefetchCurrentPiece(queryClient);
+  }, [queryClient]);
+
+  const arrived = useArrival();
 
   // Restore the account before mounting any tab. A failed /v1/me used to open
   // the app anyway, so Today, Library, Insights and Profile each rendered a
@@ -282,19 +289,20 @@ function SignedInApp() {
     );
   }
 
-  // Held in front of the app the way sign-in and password recovery are. Saving
-  // invalidates `me`; the refetched profile carries `onboarded_at`, and this
-  // gate falls away without a navigation reset.
-  //
-  // The draft is applied first, and the holding screen is not politeness: the
-  // answers are already given, so showing the form while they are being sent
-  // would ask for them a second time and let somebody answer it twice.
-  if (applyingDraft) {
-    return <AccountStartupScreen />;
-  }
-
+  // Held in front of the app the way sign-in and password recovery are, and
+  // the first thing a new account sees once its confirmation link is opened:
+  // "Let's get you set up". Saving invalidates `me`; the refetched profile
+  // carries `onboarded_at`, and this gate falls away without a navigation
+  // reset.
   if (shouldOnboard(me)) {
     return <OnboardingScreen />;
+  }
+
+  // "Welcome to InTempo", once, the first time the account is through — held
+  // in front of the app like the gate before it, so it is not a route anybody
+  // can come back to. "Start practicing" moves `arrival` on and Today fades in.
+  if (arrived === 'welcome') {
+    return <OnboardingDone />;
   }
 
   return (
@@ -312,15 +320,31 @@ function SignedInApp() {
     >
       <Stack.Screen name="Tabs" component={TabNavigator} />
       <Stack.Screen name="AddPiece" component={AddPieceScreen} />
+      {/* Full-bleed dark camera surface — presented over everything. */}
+      <Stack.Screen
+        name="Scanner"
+        component={ScannerScreen}
+        options={{ animation: 'slide_from_bottom' }}
+      />
       <Stack.Screen name="CapturedPages" component={CapturedPagesScreen} />
       <Stack.Screen name="Transcribe" component={TranscribeScreen} />
       <Stack.Screen
         name="TranscriptionReview"
         component={TranscriptionReviewScreen}
       />
-      <Stack.Screen name="PieceDetail" component={PieceDetailScreen} />
+      {/*
+        One entry per piece, known by its id, so `popTo('PieceDetail', …)`
+        returns to *this* piece's screen rather than to whichever piece is
+        nearest in the stack.
+      */}
+      <Stack.Screen
+        name="PieceDetail"
+        component={PieceDetailScreen}
+        getId={({ params }) => params?.pieceId}
+      />
       <Stack.Screen name="PieceScore" component={PieceScoreScreen} />
       <Stack.Screen name="MeasureEdit" component={MeasureEditScreen} />
+      <Stack.Screen name="ProofRead" component={ProofReadScreen} />
       <Stack.Screen name="ChangeEmail" component={ChangeEmailScreen} />
       <Stack.Screen name="ChangePassword" component={ChangePasswordScreen} />
       <Stack.Screen name="DeleteAccount" component={DeleteAccountScreen} />
@@ -332,6 +356,18 @@ function SignedInApp() {
         component={AcknowledgementsScreen}
       />
       <Stack.Screen name="Record" component={RecordScreen} />
+      <Stack.Screen name="Tempo" component={TempoScreen} />
+      {/*
+        Step 3 of adding a piece: one component, two routes, told apart by
+        `route.name`. No swipe back — the piece is saved by now, and back is
+        the naming step it has already left.
+      */}
+      <Stack.Screen
+        name="SetTempo"
+        component={TempoScreen}
+        options={{ gestureEnabled: false }}
+      />
+      <Stack.Screen name="UploadRecording" component={UploadRecordingScreen} />
       <Stack.Screen name="Warmup" component={WarmupScreen} />
       <Stack.Screen name="Verdict" component={VerdictScreen} />
     </Stack.Navigator>

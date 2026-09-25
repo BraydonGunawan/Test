@@ -13,7 +13,7 @@ from typing import Any
 from urllib.parse import unquote, urlparse
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Response, status
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Response, status
 
 from app.services import pending_uploads
 from app.auth import current_jwt_payload
@@ -31,6 +31,7 @@ from app.services.score_pages import pages_of
 from app.services.tier_limits import usage_for
 from app.services.training import may_keep_corrections
 from app.routers.upload import AUDIO_BUCKET, SCORE_BUCKET
+from app.services.avatar_shrink import shrink_if_oversized
 from app.services.avatar_urls import signed_avatar_url
 
 router = APIRouter(tags=["me"])
@@ -87,7 +88,10 @@ def _provision_user(client: Any, user_id: UUID, email: str) -> dict[str, Any]:
 
 
 @router.get("/me", response_model=MeResponse)
-def get_me(payload: dict[str, Any] = Depends(current_jwt_payload)) -> MeResponse:
+def get_me(
+    background: BackgroundTasks,
+    payload: dict[str, Any] = Depends(current_jwt_payload),
+) -> MeResponse:
     sub = payload.get("sub")
     email = payload.get("email")
     if not sub or not email:
@@ -124,6 +128,13 @@ def get_me(payload: dict[str, Any] = Depends(current_jwt_payload)) -> MeResponse
         )
     except Exception:  # noqa: BLE001
         analyses = None
+
+    # After the response, and once per picture per process: an avatar the
+    # phone could not shrink before uploading (or uploaded before it tried) is
+    # re-encoded here, so Profile stops waiting on megabytes for a 76pt circle.
+    # This answer still names the old picture; the next one names the new.
+    if row.get("avatar_key"):
+        background.add_task(shrink_if_oversized, client, user_id, str(row["avatar_key"]))
 
     return _to_response(client, user_id, row, tier, analyses)
 
@@ -241,7 +252,7 @@ def _avatar_url(client: Any, key: str | None) -> str | None:
     **This signed a fresh URL on every `/v1/me`**, and the app asks for
     `/v1/me` on every launch, profile view and session refresh. A signed URL's
     token is part of the browser's cache key, so every answer was a URL the
-    browser had never seen and re-downloaded: measured on `intempo-dev`,
+    browser had never seen and re-downloaded: measured on the live project,
     **51 downloads of one 176 kB picture in 24 hours**, the most re-fetched
     object in the project.
 
@@ -366,7 +377,7 @@ def update_me(
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail=(
-                    "onboarding needs a name, an instrument and a photo; "
+                    "onboarding needs a name and an instrument; "
                     f"missing: {', '.join(missing)}"
                 ),
             )
@@ -691,13 +702,19 @@ def delete_me(
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
-#: What onboarding must have answered before it counts as done.
+#: What finishing onboarding requires: a name and an instrument.
 #:
-#: The owner's call, 2026-08-25: *"dont make name profile and instrument
-#: optional"*. It reversed the skippable screen shipped the same day, so the
-#: rule is written here as well as in the app — a requirement only the client
-#: enforces is a convention, and this endpoint is reachable without it.
-ONBOARDING_REQUIRED_FIELDS = ("display_name", "instrument", "avatar_key")
+#: **The photo was required and is not any more.** The owner's call on
+#: 2026-08-25 was *"dont make name profile and instrument optional"*; the
+#: redesign (`redesign/OnboardPhoto.dc.html`, "Optional, and only you and your
+#: teacher ever see it", with "Do this later") reverses the photo half of it,
+#: and the owner confirmed the reversal on 2026-09-23 — `DECISIONS.md`. Name
+#: and instrument stay required: the greeting and how playing is read depend
+#: on them, and nothing depends on a face.
+#:
+#: Written here as well as in the app: a requirement only the client enforces
+#: is a convention, and this endpoint is reachable without it.
+ONBOARDING_REQUIRED_FIELDS = ("display_name", "instrument")
 
 
 def _missing_for_onboarding(

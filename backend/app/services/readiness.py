@@ -134,6 +134,26 @@ REQUIRED_COLUMNS: tuple[tuple[str, str, str], ...] = (
     # app offered them is worth naming here before they meet it.
     ("analyses", "skip_long_rests", "012"),
     ("analyses", "from_measure", "015"),
+    # 025. The leg an in-flight run has reached, so a two-and-a-half minute
+    # wait can show a bar that moves on something real. Degrades quietly by
+    # construction — `_stage` swallows its own failures and the app treats a
+    # null as "no finer information" — so a deployment missing it analyses
+    # takes exactly as before and simply cannot say where they are. Listed
+    # anyway, because "the bar never moves" is indistinguishable from the
+    # defect this was written to fix, and that is precisely the confusion
+    # worth being able to look up rather than re-diagnose.
+    ("analyses", "stage", "025"),
+    # 026. What the microphone applied to a take. Degrades quietly by
+    # construction — the insert drops the key and logs rather than refuse a
+    # take over a diagnostic — which is exactly why it is listed: a deployment
+    # missing it records nothing and looks, from the table, like a fleet of
+    # clients that never reported.
+    ("analyses", "capture", "026"),
+    # 027. The analysis's working on each take. Degrades quietly the same way
+    # — the worker writes it separately, after the verdict, and logs a failure
+    # — so a deployment missing it analyses exactly as before and keeps no
+    # record of why a take was refused, which is the one thing it is for.
+    ("analyses", "diagnostics", "027"),
     # 013. All three degrade quietly on purpose — every caller narrows its
     # select or retries its write without them, because the alternative was a
     # save that 500s and a scan that sits `reading` forever during the window
@@ -153,6 +173,14 @@ REQUIRED_COLUMNS: tuple[tuple[str, str, str], ...] = (
     # read as a half-applied schema rather than a broken scanner.
     ("scores", "transcription_runs", "017"),
     ("analyses", "playback_key", "018"),
+    # 019. The mark that a take which never got a verdict has had its WAV
+    # reclaimed. A deployment missing it degrades quietly and in the expensive
+    # direction: `sweep_unjudged_takes` contains its own failure, so the sweep
+    # does nothing at all and every failed take keeps ~3 MB forever, which
+    # looks exactly like a deployment where no take has ever failed. Nothing
+    # else reads it, so nothing else breaks — which is the whole reason it is
+    # worth a row here rather than being noticed by a storage bill.
+    ("analyses", "audio_reclaimed_at", "019"),
 )
 
 #: Tables added after the initial schema that production behavior depends on.
@@ -292,7 +320,7 @@ def _configuration_checks() -> list[Check]:
                 "CORS_ALLOWED_ORIGINS is not set. Native clients are unaffected, "
                 "and localhost development is already covered — but a browser on "
                 "any other origin is refused *before* it sends anything, and the "
-                "only thing it can report is \"Failed to fetch\". Name the web "
+                'only thing it can report is "Failed to fetch". Name the web '
                 "app's origin here, including its preview domain if previews "
                 "should work."
             ),
@@ -603,9 +631,7 @@ def _transcription_runtime_checks() -> list[Check]:
         )
         return checks
 
-    checks.append(
-        Check(name="transcription_runtime:modal", ok=True, detail="")
-    )
+    checks.append(Check(name="transcription_runtime:modal", ok=True, detail=""))
     return checks
 
 
@@ -733,9 +759,7 @@ def _analysis_runtime_checks() -> list[Check]:
             )
         ]
 
-    return [
-        Check(name="analysis_runtime:modal", ok=True, detail="", blocking=False)
-    ]
+    return [Check(name="analysis_runtime:modal", ok=True, detail="", blocking=False)]
 
 
 def _schema_checks(client) -> list[Check]:
@@ -773,6 +797,58 @@ def _schema_checks(client) -> list[Check]:
             )
         checks.append(Check(name=f"schema:{table}", ok=ok, detail=detail))
     return checks
+
+
+def _client_write_grants_check(client) -> Check:
+    """That no client role can still write to a table directly.
+
+    **The one thing in this module that a `select` cannot see.** Every other
+    schema check here detects a migration by reading a column it added; 021
+    adds no column — it takes a privilege away, and a privilege is invisible
+    from the outside. So the migration ships a `SECURITY DEFINER` function that
+    reads `information_schema` and answers the question, and this asks it.
+
+    What it is protecting: while `anon` and `authenticated` held UPDATE, an
+    account could write `users.tier` — which `tier_limits.tier_of` reads — and
+    delete its own `analyses` rows, which `count_analyses_this_month` counts.
+    Both are the free-tier limit, by two different routes. See migration 021.
+
+    **Blocking**, unlike most of what `_storage_checks` reports. A deployment
+    that serves requests with the grants open is not degraded, it is giving the
+    product away, and the fix is one migration rather than a code change.
+
+    A missing function is reported as *not closed* rather than as an error:
+    the only database where it does not exist is one where 021 has not been
+    applied, which is exactly the state this is here to name.
+    """
+    try:
+        response = client.rpc("client_write_grants_closed", {}).execute()
+    except Exception as exc:  # noqa: BLE001 — any failure means "cannot say it is closed"
+        return Check(
+            name="security:client_write_grants",
+            ok=False,
+            detail=(
+                "Could not confirm that client write grants are closed — apply "
+                "`backend/app/migrations/021_restrict_client_updates.sql`. Until "
+                "then a signed-in account can set its own tier and delete its own "
+                f"analyses, and the free-tier limit is not enforced. ({type(exc).__name__})"
+            ),
+        )
+
+    closed = getattr(response, "data", None)
+    if closed is True:
+        return Check(name="security:client_write_grants", ok=True, detail="")
+
+    return Check(
+        name="security:client_write_grants",
+        ok=False,
+        detail=(
+            "`anon` or `authenticated` still holds a write privilege in `public` "
+            "— re-apply `backend/app/migrations/021_restrict_client_updates.sql`. "
+            "A signed-in account can set its own tier and delete its own analyses, "
+            "so the free-tier limit is not enforced."
+        ),
+    )
 
 
 def _storage_checks(client) -> list[Check]:
@@ -874,9 +950,7 @@ def check() -> Readiness:
 
     try:
         client.table("users").select("id").limit(1).execute()
-        result.checks.append(
-            Check(name="database", ok=True, detail="")
-        )
+        result.checks.append(Check(name="database", ok=True, detail=""))
     except Exception as exc:  # noqa: BLE001 — report, never raise out of a health route
         log.warning("readiness: database unreachable: %s", exc)
         result.checks.append(
@@ -892,6 +966,7 @@ def check() -> Readiness:
         return result
 
     result.checks.extend(_schema_checks(client))
+    result.checks.append(_client_write_grants_check(client))
     result.checks.extend(_storage_checks(client))
     return result
 

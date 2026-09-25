@@ -27,6 +27,7 @@ document contains at least two of those, and says so where it knows.
 - [The API's concurrency](#the-api-serves-requests-in-parallel-and-only-just-started-to-2026-08-25)
 - [The recording path](#the-recording-path-2026-09-02--level-is-not-the-signal-you-think-it-is)
 - [The capture path](#the-capture-path-2026-08-24--what-an-audit-of-it-found)
+- [Signing in, and where the session lives](#signing-in-and-where-the-session-lives-2026-09-17)
 
 ---
 
@@ -365,6 +366,25 @@ and the scan flow there works differently as of 2026-08-24:
   512 MB host. `TRANSCRIPTION_RUNTIME=modal` sends pages there and is separate
   from `ANALYSIS_RUNTIME` on purpose. AGPL-3.0, used unmodified, accepted
   deliberately by the owner.
+- **A quarter of every read was a title nothing reads** (2026-09-24). homr runs
+  RapidOCR over the strip above the first staff, on a thread beside its
+  transformer, to fill `<work-title>` — which `musicxml.py` never imports.
+  RapidOCR's default detector scales an image's *short* side up to 736 px, so a
+  ~1920×270 strip was searched at ~5200×736: 4–7 s on four cores, taken from
+  the transformer reading the staves. `homr_provider` now builds homr's title
+  reader itself, detector limited by its long side (`_TITLE_READER_PARAMS`),
+  into the slot homr fills only while empty. A photographed full page went from
+  10.1–14.2 s to 7.9–9.7 s and about 30% less CPU, and every `ScoreJson` came out
+  byte-identical. homr's code is untouched; skipping the title step outright
+  measured 0.1–0.7 s faster still, and would mean running a changed homr —
+  the owner's call under the AGPL note above, not one to make in passing.
+  **When a read is slow, time the stages before touching one**:
+  `tools/reader-speed.py` prints each, cold then warm, and `--as-homr-ships`
+  reads the old way so the score digests can be compared. The slow part was
+  not the one reading notes. And `transcribe_score` keeps its container 300 s after a read
+  (Modal's default is 60), so a retake or the next piece skips the container
+  start, 2–4 s of imports and the model loads — Immich's model TTL, for the
+  same reason.
 - **Staff systems are found by ink density, not by darkness, and the crops tile
   the page.** Both were rewritten after the first real photograph this project
   has seen — a String Bass part with ten systems — where the old projection of
@@ -532,20 +552,26 @@ and the scan flow there works differently as of 2026-08-24:
   browser rather than by any test. Ask through `readTendency`; a third caller
   no longer compiles.
 
-- **Onboarding is one screen, all three answers are required, and the gate
-  fails open.** Name, photograph and instrument — the owner's call on
-  2026-08-25 (*"dont make name profile and instrument optional"*), reversing
-  the skippable version shipped earlier the same day. There is no Skip.
-  The rule is enforced **twice on purpose**: `missingFromOnboarding` shuts the
-  button, and `PATCH /v1/me` refuses to stamp `onboarded_at` unless the
-  **resulting row** carries all three. A requirement only the client checks is
-  a convention, and that endpoint is reachable without the screen. The server
-  reads the resulting row rather than the body, so an answer already stored
-  counts; and a second `{onboarded: true}` on an account already through is a
-  no-op 200, never a re-stamp and never a 400.
-  The photograph is the expensive one and the cost should stay visible: it is
-  the only answer that cannot be given by thinking, so someone signing up away
-  from a picture they like is locked out until they find one.
+- **Onboarding is one question a screen, two answers are required, and the
+  gate fails open.** Name and instrument. The photograph was the third from
+  2026-08-25 (*"dont make name profile and instrument optional"*) until the
+  redesign's step called it optional and the owner confirmed it on 2026-09-23
+  (`DECISIONS.md`). The role and "how did you find us" are device preferences
+  and required by nothing. There is no Skip on the two that count.
+  The rule is enforced **twice on purpose**: `canContinue`
+  (`lib/onboardingSteps.ts`) holds Next shut on those two steps, and
+  `PATCH /v1/me` refuses to stamp `onboarded_at` unless the **resulting row**
+  carries both.
+  A requirement only the client checks is a convention, and that endpoint is
+  reachable without the screen. The server reads the resulting row rather than
+  the body, so an answer already stored counts; and a second
+  `{onboarded: true}` on an account already through is a no-op 200, never a
+  re-stamp and never a 400.
+  The steps are state inside `OnboardingFlow`, not routes: nothing outside the
+  flow opens one, and a route is something a deep link can land on half-way.
+  "Welcome to InTempo" is shown once from `data/arrival.ts`, set *before* the
+  save resolves — the save waits for `/v1/me` to refetch, by which time the
+  gate has fallen, so setting it afterwards would let the tabs render first.
   `users.onboarded_at` records *being asked*. `shouldOnboard` gates only on a
   definite `onboarded === false`: a slow, failed or pre-009 `/v1/me` opens the
   app rather than holding it behind a network request (`DECISIONS.md`,
@@ -693,8 +719,105 @@ nothing else covers `backend/`. Named here rather than left to be found.
 - **Cancel cancels.** `uploadToSignedUrl` takes an `AbortSignal`; the flag that
   used to "cancel" only made the *result* be ignored while the transfer kept the
   phone's entire uplink, so cancelling a slow upload made the app slower.
+- **An analysis in this process takes the process with it, and the first one
+  in a new process was two minutes of compiling** (2026-09-23). librosa's
+  numba code compiled on the first take after every deploy or wake, because
+  the cache numba wrote belonged to the container. While it ran, the app's
+  status polls, normally about 4 s apart, showed gaps of 25–27 s, most likely
+  from the same starved CPU. The images now compile it at build time
+  (`workers/warmup.py`,
+  `DECISIONS.md` 2026-09-23). Two things are easy to undo without noticing,
+  and both leave every verdict correct and slow. The first is
+  `NUMBA_CPU_NAME=generic`: without it the cache is keyed on the builder's CPU
+  and misses on every server. The second is a new librosa code path the
+  warm-up does not walk. `test_warmup.py` catches both, and it is slow on
+  purpose.
 
 ## The recording path (2026-09-02) — level is not the signal you think it is
+
+- **A synthetic instrument can give you the exact opposite answer, confidently
+  (2026-09-14).** Chasing "the detector over-fires on bowed attacks", a bowed
+  note was modelled as a squared ramp on a pure sine. Against it, raising
+  `[onset] delta` from 0.07 to 0.12 was a clear win: struck takes untouched, a
+  120 ms attack going 0.000 → 0.789, the dynamics sweep survived, the six
+  corpus clips byte-identical.
+
+  The repository already had `audio_helpers.synth_bowed_note` — a Helmholtz
+  sawtooth under a raised-cosine rise, in a room with a mode and a mic floor,
+  written for exactly this. Against *that*, the same change reads 0.984 → 0.393
+  on a bowed violin and loses 15 notes of 95. A pure sine has one partial and
+  almost no flux at onset; a bowed string has a harmonic series and plenty. The
+  threshold was reverted before it left the working tree.
+
+  Two things to carry: **look for the model before building one** — the same
+  lesson as the Postgres and the Supabase MCP in `CLAUDE.md` §1 — and treat a
+  corpus of click tracks as unable to veto a detection change rather than as
+  agreement. `delta` does not reach a click track at all, so six green clips
+  meant nothing.
+
+- **"Over-detection" was the wrong name for it (2026-09-14).** On a 95-note
+  page at a 120 ms bass rise no note fires twice: the closest two detections
+  sit 279 ms apart against a closest written gap of 375 ms, because
+  `pre_max`/`post_max` are derived per take from that gap and already exclude a
+  re-trigger. What actually happens is that **every onset lands late by an
+  amount that moves** — +61 ms after a long note, +123 ms inside a run of
+  eighths. A constant lag is free, since `_residuals` fits offset and rate
+  before quality is measured; only the variation survives, and it is what costs
+  the take. `test_bowed_attacks.py` pins it.
+
+
+- **A take is compared against the whole page, and for a long time that meant a
+  practice take could not pass (2026-09-14).** The first eight analyses this app
+  ever ran were all refused with "check you're on the right piece", all at
+  `quality` exactly `0.000`. None of them was on the wrong piece.
+
+  `quality` is `timing_quality * coverage`, and `coverage` divided by every
+  required note on the page. So `coverage <= n_detected / n_expected` is a
+  **ceiling that applies before a single note is compared**. Those takes ran 2 to
+  56 seconds against parts spanning 74 to 82, and five of the eight had a ceiling
+  under `broken_quality` (0.4) — 0.081, 0.149, 0.307, 0.387, 0.387. However well
+  they were played, they could not have passed.
+
+  Compounding it, `librosa.sequence.dtw` was called with `subseq` at its default
+  `False`, which anchors the warping path corner to corner: the first detection
+  onto the first written note, the last onto the *last*. A fragment was
+  therefore stretched across the whole page and every residual was enormous.
+
+  Both are repaired in `align_dtw` — see `DECISIONS.md`, 2026-09-14. Two things
+  learned that outlive the fix:
+
+  - **A ceiling is not a threshold, and the difference is invisible in the
+    reading.** Every one of those rows said `quality 0.000`, which looks like a
+    tuning problem and is not one. `TUNING_LOG.md` had already recorded the same
+    shape for `04_slurred` in 2026-08-27 and called it "a design question rather
+    than a threshold" — and the note sat there while eight takes failed of it.
+    When a metric is a product of factors, log the factors: `AlignmentResult`
+    now carries `timing_quality` and `coverage` separately, and `analyze()`
+    logs both on refusal, because the product alone cannot say which half said
+    no.
+  - **Span, not count, is what tells a fragment from a performance.** The first
+    attempt at the fix triggered on `detected.size < expected.size`, which is
+    also true of a page with printed ornaments played straight — eight
+    detections against ten written onsets, and a complete performance. Missing
+    attacks do not move the first and last onset; recording part of a page does.
+
+- **Nothing in this repository has ever run the pipeline against a real
+  instrument (2026-09-14).** `fixtures/audio/README.md` opens by saying the six
+  corpus clips were never recorded, and `make_synthetic.py` stands in for them
+  while its own header says a synthesised click "cannot tell you whether a
+  threshold is right". Every threshold in `config.toml` was therefore set against
+  click tracks, and the failure above lived in the gap for as long as it existed.
+
+  Capturing one after the fact is harder than it sounds: `keep_playback_copy`
+  re-encodes a take to Opus once the analysis succeeds, and the WAV is deleted
+  an hour later by `sweep_judged_originals` (at once, before 2026-09-24), so the
+  real takes survive only as lossy copies. If you want a real-audio fixture,
+  take the WAV within that hour or arrange to keep it *before* the take is
+  recorded. What each take's analysis saw — every attack, the reading chosen,
+  the alignment's halves, the pitch evidence and the refusal rule — is kept on
+  the row as `analyses.diagnostics` since 027, so a refused take can be
+  diagnosed without its audio.
+
 
 - **The page's audio session category decides whether the microphone works at
   all, and it is set at boot far away from the recorder (2026-09-12).** This
@@ -763,10 +886,21 @@ nothing else covers `backend/`. Named here rather than left to be found.
   `navigator.audioSession` does not exist there, so `prepareForPlayback` returns
   early and the category is never set: the walk, the accessibility sweeps and
   `device-check.mjs` all pass on a build that cannot record on any iPhone.
-  Playwright's **WebKit** is installed in the session container
-  (`/opt/pw-browsers/webkit-*`) and is the only engine here that shares the
-  failing code path — reach for it before concluding an iOS bug is
-  unreproducible.
+  **That WebKit is not here, and this line said it was (corrected
+  2026-09-16).** `/opt/pw-browsers` holds Chromium, a headless shell and
+  ffmpeg; `webkit.launch()` fails on a missing `webkit-2359/pw_run.sh`, and
+  the environment ships `PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1`. A documented
+  tool that is not installed is worse than none — it reads as a check somebody
+  could have run.
+
+  What is left is a source check, which is this project's usual answer for a
+  thing no browser here can see. **`session.capture.test.ts` holds the
+  invariant that actually protects the microphone**: every path that opens a
+  capture declares `play-and-record` immediately before it. That is what makes
+  playback harmless — the metronome, the score player and the held-take
+  control on the record screen all leave `playback` behind, and the next take
+  replaces it — and it is the rule that breaks the day somebody adds a second
+  `getUserMedia` for a tuner or a level meter.
 
 - **The onset detector is amplitude-invariant, and this is measured.**
   `onset_strength` differences a dB-scaled mel spectrogram, so scaling a
@@ -808,6 +942,392 @@ nothing else covers `backend/`. Named here rather than left to be found.
   the actual worklet in the actual built app. That is the pair to the refused-
   microphone leg beside it, and both exist because the container has no audio
   device and every unstubbed run takes the `NotFoundError` branch.
+
+- **Noise, clipping and reverb do not break onset detection. Dynamics under
+  reverb do (2026-09-19).** Every synthetic fixture here is a clean close-mic
+  recording, so "does this survive a worse recording" had never been asked.
+  `audio_helpers` now models the three axes a phone recording actually moves
+  along — `add_noise_at_snr`, `add_room_reverb`, `apply_clipping` — and
+  `test_degraded_audio.py` sweeps them.
+
+  The headline is a **negative result** and it is worth as much as a fix. At
+  **0 dB SNR**, under hard clipping, and in a **2-second room**, all 24 notes
+  are still found with 6–8 ms of jitter. Lowering `delta` or adding a denoiser
+  would be tuning something that is not broken — the 2026-09-14 mistake again.
+
+  What moves is the **systematic lag**: 42 ms clean, 65 ms degraded. That is
+  free, because `_residuals` fits offset and rate per take before quality is
+  measured. Jitter is what is left and it barely moves.
+
+  **The first version of the sweep said the exact opposite**, and the
+  correction is the transferable part. Matching detections to truth within
+  50 ms, recall fell to 0.00 at 0 dB SNR while `n_detected` stayed at 24 — the
+  detector was finding every note and the window was measuring the lag rather
+  than the detection. **A match tolerance narrower than a known systematic
+  offset measures the offset.** It was nearly reported as "the pipeline
+  collapses under noise", which is false.
+
+  What does break it is **dynamic range against a reverberant room**, which no
+  clean fixture can contain:
+
+      20 dB range, dry          24/24 found
+      20 dB range, RT60 0.9s    16/24
+      30 dB range, dry          24/24
+      30 dB range, RT60 0.9s    12/24
+
+  The tail of a loud note raises the floor under the attack of the quiet one
+  after it, and the onset envelope is normalised against the take's **global**
+  maximum, so the quiet attack never clears `delta`. **Precision stays 1.00** —
+  nothing spurious, nothing mistimed, the quiet notes are simply gone. That is
+  the worst shape this failure could take, because `coverage` falls and
+  `quality` is `timing_quality * coverage`: a musician who played musically in
+  a live room is told the take could not be read, or is shown a verdict
+  computed from half their notes with nothing saying so.
+
+  The fix is not a lower `delta`, which raises the floor everywhere and costs
+  precision on every clean take. It is a **local** threshold — each attack
+  judged against its own neighbourhood rather than against the loudest moment
+  of the take. Not yet made; the ceilings in `test_degraded_audio.py` are
+  asserted with `<=` so that fixing it fails the test and forces them to be
+  raised deliberately.
+
+- **A more sensitive detector could not be made to work; a second pass could
+  (2026-09-19).** The fix for the defect above was attempted twice.
+
+  **Attempt one, reverted:** replace the absolute `delta` on a globally
+  normalised envelope with a local one. The diagnosis was right — a quiet
+  note's peak collapses 0.22 → 0.030 under reverb while `delta` stays 0.07, so
+  it is rejected by about the width of `delta`. It fixed the target case and
+  **passed all six corpus clips at every setting tried**, which is exactly why
+  it was nearly shipped. Against the full audio suite it failed at every
+  window (13–14 failures against a baseline of 0), and the casualty was every
+  assertion in `test_varied_rhythm.py`: **a local baseline computed as a mean
+  is raised by dense passages and lowered by sparse ones**, so on mixed note
+  values the threshold moves with the rhythm it is supposed to be a reference
+  for. Structural, not a tuning miss.
+
+  **Attempt two, shipped:** `services/onset_recovery.py`, a pass that runs
+  after alignment and looks only where the score writes a note and the
+  alignment found none. A take that missed nothing is byte-identical by
+  construction, so the corpus needed no re-tuning and nothing that reads
+  correctly today can move. 92 BPM at 20 dB of range in a 0.9 s room goes from
+  `alignment_failed` (quality 0.248) to `ok` (0.603).
+
+  Three things cost time and are worth carrying:
+
+  - **A sweep against a subset of the suite is fiction.** Attempt one's window
+    was swept against four hand-picked cases, where 0.50 appeared to fix the
+    bowed re-trigger, the noise case and the dynamics win at once. Against the
+    full suite that value is 13 failures.
+  - **Placement beat parameters.** The recovery pass was first written *below*
+    the `is_alignment_broken` early return, where it can never run on the
+    takes it exists for — they are refused on coverage and return before
+    reaching it.
+  - **The guard that makes a low threshold safe is the window, not the
+    floor.** `floor_ratio` was first set to 0.08, which looked conservative
+    and excluded the entire population being recovered: those peaks are at
+    0.030. It is 0.015 now, and what keeps that safe is that it is only ever
+    applied within a quarter of the closest written gap of a time the page and
+    the take's own fitted pace agree on.
+
+- **That second pass searched the wrong clock, and every fixture hid it
+  (2026-09-22).** It predicted a missed note on the *take's* clock — seconds
+  since the first note — and searched the envelope on the *recording's*. The
+  only take that exercised it started its first note at 0.0 s, where the two
+  agree. On any take with a lead-in, which is every real one, it searched that
+  many seconds early and handed back whatever peak it found there as the
+  missed note: 0.2–0.4 s from any note on the page, read as though real. Fixed
+  and pinned by a test that hides one clear note from the first pass.
+
+  **Fixing it surfaced the guard it had never needed.** Searching the right
+  place, it "recovered" a genuinely dropped note from the log-flux wiggle of
+  room tone — and that wiggle was *more* prominent than some real quiet notes
+  under reverb (1.6× its neighbourhood against 1.2–1.5×), so no prominence
+  threshold separates them. Level does: room tone sits at the take's noise
+  floor, a note lost in a live room is still 30+ dB above it.
+  `[onset.recovery] min_level_db`. **When a pass has only ever run on
+  fixtures that start at zero, ask whether it has ever run at all.**
+
+- **A log-spectral detector cannot be filtered (2026-09-22).** The flux
+  differences *log* mel spectra, so any fixed filter on the waveform is a
+  constant per band that the difference removes: the bass's 80 Hz high-pass
+  and the pre-emphasis both measure at envelope correlation 0.998–0.9999, and
+  `highpass_hz` changes no onset. Moving the cutoff into the detector's own
+  bands was built and measured no better — leakage sixty decibels down makes
+  the same log-flux as the note. And the room boom it was meant to stop is not
+  detected with no filter at all, because it moves two or three of 128 bands.
+  `config.toml` says so beside the knob; `test_onset_placement.py` holds it.
+
+- **The 23 ms frame grid was hiding a matcher bug (2026-09-22).** Placing onsets
+  on a 2.9 ms grid (`audio.refine_onset_times`) made seven notes of a varied page
+  mis-pair after a bar held exactly one beat long — the take then sits exactly
+  two eighths behind, a two-note slide through a bar of equal eighths is
+  perfect by position, and a sideways DTW step cost nothing extra. The coarse
+  grid's jitter had been breaking that tie the right way by luck.
+  `STEP_PENALTY_CAPS` prices a sideways step; swept flat from 2 to 6. **When
+  more precise input makes a result worse, the precision found a bug.**
+
+- **A page is not always played as printed (2026-09-22).** Slurred notes the
+  detector hears, a printed repeat not taken, stopping and going back two bars
+  — each was refused as a wrong piece on a take with every note on time.
+  `analysis.Reading` builds each as a timeline and keeps the page as written
+  unless another fits by `MIN_READING_GAIN`; restarts are only looked for on a
+  take under `warn_quality`, so nothing that reads today can move. A stop that
+  simply carried on is *scored* but never *chosen*: it looks exactly like bars
+  of rest the transcription missed, and those must still be refused. The slur reading needed three matcher changes before a
+  *mixture* of heard and unheard slurred notes read cleanly — measuring an
+  interval back across unheard optional notes, capping what crossing one
+  costs the path, and trying the set tempo when the gaps cannot give a pace.
+  The pure cases passed long before the mixed one did, and the mixed one is
+  the real one.
+
+- **The pipeline already knew three things about every take and said none of
+  them (2026-09-19).** `_residuals` fits `rate, offset = np.polyfit(...)` on
+  every analysis and returns only the residuals. `services/insights.py` now
+  reports what that slope means, and two more that fall out beside it.
+
+  `target_bpm / slope` recovers the tempo actually played, and it is **exact**
+  rather than an estimate — measured against takes synthesised at five known
+  tempi: 75.0, 66.7, 60.0, 54.5, 48.0 against a target of 60. The matcher's
+  own rescaling does not destroy it, which had to be checked before trusting
+  it.
+
+  What the numbers separate, which the verdict cannot:
+
+      take                    verdict              played  drift  steady
+      exactly as written      Steady tempo           60.0    0.0     0.6
+      25% fast, evenly        You rushed             75.0    0.2     0.7
+      accelerando             You rushed             64.3   12.5    26.4
+      even average, ±60 ms    Steady tempo — held    60.0   -0.0     6.0
+
+  The last row is the one worth looking at: **the app tells a musician
+  swinging ±60 ms that they held a steady tempo.** The average is zero, which
+  is all the verdict reads.
+
+  **`steadiness` has to be detrended and the first version was not.** Playing
+  evenly at a different tempo makes the delta grow note after note, so a raw
+  spread is dominated by that slope — an even take at 75 scored **138.5**
+  against **6.0** for one with genuine swings, i.e. the figure ranked the most
+  controlled performance in the set as the least steady, and merely restated
+  `tempo_difference_bpm` in another unit. Removing the line leaves departure
+  from the musician's *own* pace, whatever pace they chose. Found by measuring
+  end to end, not by reading the code.
+
+  **Grouping by written note value is the one a metronome cannot give.**
+  `ExpectedNote` now carries `beats` — `_beats` already computed it while
+  building the timeline, so it costs nothing and cannot drift from the onsets
+  it produced. On a page of halves, quarters, eighths and sixteenths with only
+  the sixteenths pulled early:
+
+      half notes       n=8    mean  -0.1%
+      quarter notes    n=32   mean  +0.9%
+      eighth notes     n=36   mean  -0.3%
+      sixteenth notes  n=15   mean -11.9%   <- named as the standout
+
+  The verdict for that same take reads *"You rushed in measure 9 by an average
+  of 7 BPM"*. One names a bar; the other names the habit, and only one of them
+  tells a musician what to practise.
+
+  `standout_note_value` compares each value against the average of **the
+  others**, not against zero and not against an average it supplies itself.
+  Against zero, a take that rushed throughout would name one value and imply
+  the rest were fine — the verdict's finding repeated under a new heading.
+  Including the candidate in its own baseline would stop the *commonest* note
+  value from ever standing out, which is backwards: it is the one a musician
+  most needs told about.
+
+- **A screen that is right every time is a screen nobody reads (2026-09-19).**
+  `PracticeSetup` was shown once to every device, whatever its checks came back
+  with. On a take with nothing wrong that is two rows of ✓ and a paragraph
+  standing between a musician holding an instrument and the record button — and
+  both of its items are already on the screen behind it, since the entry bar
+  and the metronome each have a row there. It now opens only when a check is
+  `warn`, through `hasWarning`, and is reachable any time from "Before you
+  record".
+
+  Two things to carry. **`hasWarning` already existed and nothing called it**:
+  written with the checks, referenced only by its own test, which is the shape
+  `check-dead-exports.py` exists to catch and the one case it cannot see,
+  because a test counts as a reference. Look for the predicate before writing a
+  second one beside it. And **the gate is wiring, so the tools have to hold
+  both halves**: `walk-app.mjs` asserting only that the screen stays out of the
+  way would pass just as well against a screen deleted outright, so it seeds
+  `metronomeMode: 'audio_with_headphones'` into a fresh profile and requires
+  the checks to appear. `audit-a11y.mjs` audits the same pair.
+
+  **Gating it also gave it somewhere to put things.** The record screen carried
+  "Double-bass detection is on. Keep the microphone uncovered and give bowed
+  attacks a clear start." in the middle of its controls, for every double-bass
+  take of every piece. That is real information — `test_bowed_attacks.py` is
+  the measurement behind it — and it was in the wrong place, because an area of
+  a screen that says the same thing every time teaches a musician to skip it.
+  It is a `bowedAttack` check now: `ok`-toned, so it never stops anyone, and
+  read when the checks are opened.
+
+- **A two-state toggle over a four-state enum hid three of them (2026-09-19).**
+  The record screen's metronome control switched between `off` and whichever
+  mode was last on, so a musician who had never chosen one could reach exactly
+  one of the four from the screen they were recording on; the other three lived
+  in Profile, two navigations away, with an instrument up. It is a picker now,
+  from `lib/record/metronomeChoice.ts` — a `Record<MetronomeMode, …>` rather
+  than an array, so a fifth mode stops compiling until it is described.
+
+  Profile's `METRONOME_OPTIONS` was a *second* hand-written enumeration of the
+  same enum and now derives from that list. Drift between the two would not
+  have looked like a bug: the segmented control would simply have been missing
+  an option, on the screen a musician was sent to in order to find it.
+
+- **`initialPosition` on a sheet is a claim about a transform, not a state
+  (2026-09-19).** `DragSheet` starts the record screen's controls lowered so
+  the music is the first thing on screen. Constructing the state as `lowered`
+  reported it lowered to the state, the ref and the screen reader while the
+  sheet sat visibly over the thing it was revealing — the animated offset
+  starts at 0 and only ever moves through `settle`. Travel is
+  `travelFor(height, peek)` and `height` is 0 until layout, so the offset can
+  only be set from a measurement, in an effect guarded to fire exactly once:
+  without that guard any later re-layout — a message appearing inside the
+  sheet, the keyboard, a rotation — snaps a sheet the musician had raised back
+  down under their hand.
+
+- **Glass cannot be the thing that makes text legible, and engraving is where
+  that shows (2026-09-19).** Reported from an iPhone: raised over a page of
+  music, the record sheet's controls sat on staves — clefs, noteheads and staff
+  lines read straight through `00:00` and the record button, perfectly sharp.
+
+  Two layers were supposed to prevent that and neither could finish the job.
+  The blur is `backdrop-filter` on the web and several browsers decline it
+  outright; on that phone it did not run at all, so the surface fell back to
+  its tint alone. And `glassTint` is 0.80, which leaves 20% of the highest-
+  contrast thing this app draws — still a legible grid.
+
+  **So the ground changes and the material does not.** `colors.contentWash` is
+  `surface` at 0.94, drawn inside the sheet under the glass. Three things make
+  it the right shape:
+
+  - **It is not `scrim`.** A scrim *darkens*, to say the thing behind is
+    inactive, and darkening leaves contrast where it found it — black
+    noteheads on ivory stay black noteheads. This fades them toward the paper
+    they are printed on, which is the only operation that takes detail out.
+  - **Inside the sheet, not across the screen.** The first attempt was a
+    full-screen wash interpolated from the sheet's offset. It worked, and it
+    also fogged the header: the piece title and the music still on show read as
+    disabled. What a musician can see past the sheet has to stay sharp — that
+    is the reason this sheet drags instead of being a separate screen.
+  - **Sharing the sheet's transform**, so it needs no opacity of its own and is
+    exactly registered with the glass at every point of a drag. The version
+    with its own interpolation also needed a dismiss target, and
+    `pointerEvents="none"` leaves an element in the accessibility tree — so it
+    put a button a screen reader could find on top of a sheet that was already
+    down. Playwright found it by tripping over it.
+
+- **On iOS, `AudioContext.resume()` resolves nothing and the state is the only
+  answer (2026-09-20).** Takes failed on a real iPhone with "Audio did not
+  start. Return to this screen and try Record again." while the microphone was
+  open and the context was running. `startRecording` raced the resume promise
+  against a five second deadline; on WebKit that promise frequently **never
+  settles** on a context that reaches `running` anyway, so the deadline always
+  won. Reproduced against the old code with a context that behaves that way: it
+  threw, and `context.state` was `'running'` at the moment it threw.
+
+  **The obvious fix is not available to a take.** `context.web.ts` says
+  playback resumes "inside the gesture", and a take cannot: `releaseAudioSession()`
+  suspends the shared context *on purpose* before asking for the microphone,
+  because WebKit will not reassign the audio session away from a running one
+  and capture fails with `InvalidStateError` otherwise. The suspend is
+  load-bearing and it spends the gesture, so the resume is unavoidably outside
+  one. `lib/audio/running.ts` polls `state` instead, re-asking on each look
+  because an interrupted context can refuse the first request and accept a
+  later one.
+
+  Two things to carry. **The promise is a hint and the state is the fact** —
+  anywhere this app waits on Web Audio. And **no gate here can catch it**: every
+  check in this repository is headless Chromium, where `resume()` settles
+  promptly and `navigator.audioSession` does not exist at all. That is the same
+  blind spot that cost six attempts on the capture-category bug, and it is the
+  second time it has been paid for.
+
+- **A stalled fetch does not reject, so a spinner with no deadline has no end
+  (2026-09-20).** `beginSampledPlayback` set `onLoading(true)` and awaited a
+  download and a render with nothing bounding either, so Listen could spin
+  indefinitely — while `listenFailure` already held exactly the right sentence
+  for it, "Couldn't load the instrument sound. Check your connection and tap
+  Listen to retry.", with no way of being reached. Both stages are bounded now.
+  The deadlines are generous on purpose: the failure being removed is an
+  *infinite* wait, not a long one, and refusing a musician on poor cellular who
+  would have had sound at twenty seconds is worse than making them wait.
+
+- **A centred container silently breaks `space-between` (2026-09-19).** The
+  record sheet's settings block had `alignItems: 'center'`, which shrink-wraps
+  every child to its own content — so the metronome row, laid out
+  `space-between`, had no space to be between and shipped as `MetronomeOff`.
+  Nothing catches this: it is not a contrast failure, not a missing name, not
+  an overflow. Rows that put a value against the right margin need a stretched
+  parent, and the parent is where to look when two halves of a row collide.
+
+- **A sheet that lowers itself makes the web build's page scroll, and nothing
+  here could see it (2026-09-20).** `DragSheet` lowers by `translateY`, and in
+  CSS a translated absolutely-positioned element still counts toward the
+  document's scrollable overflow — so the record screen shipped with
+  `document.scrollHeight` at **1219 against an innerHeight of 844**, exactly
+  the sheet's 375 points of travel. On a phone that is blank ground under the
+  panel, a panel that slides up under the finger, and a drag on the grab handle
+  that scrolls the page instead of moving the sheet. All three were reported as
+  one complaint.
+
+  React Native clips this on device, so it exists only in the build the app is
+  actually looked at in — and every check in this repository drives that build
+  and still missed it, because none of them reads `scrollHeight`. The fix is
+  `overflow: 'hidden'` on the screen's own root, which is a one-line style and
+  was not obvious from any symptom.
+
+  **The walk had been passing *because* of it.** `walk-app.mjs` reached the
+  tempo stepper through Playwright's "scroll into view", on a page scroll no
+  musician could have used; clipping the stage took that accident away and the
+  step started timing out on a control sitting under the take bar. A green
+  check that depends on a bug is worse than a red one. It raises the sheet
+  explicitly now.
+
+- **Content that must not move belongs outside a sheet that moves
+  (2026-09-20).** The record button lived at the top of the drag sheet, kept on
+  screen by `peek` — a constant declaring how tall four pieces of conditional
+  content would come out. It said 232 and the content measured **256**, so the
+  button's own label was clipped by the bottom edge of every phone, on a screen
+  with nothing wrong with it. Raising the sheet then put the one control a
+  musician reaches for without looking in the middle of the display rather than
+  under the thumb.
+
+  It is a bar of its own now, anchored to the bottom edge, outside the sheet;
+  the sheet is inset above it and reports nothing about it. `peek` defaults to
+  `HANDLE_HEIGHT`, derived from the two tokens the handle's own style is built
+  from, because two numbers that have to agree in two files are a number that
+  will stop agreeing — the caller that passed this one counted the handle's
+  padding twice.
+
+  The failure messages moved into that bar with the button. The sheet used to
+  carry a `raiseSignal` that hauled itself up over the music whenever a message
+  the musician had to read appeared inside it; a rescue like that only exists
+  because something that always has to be seen was put somewhere that can be
+  hidden. Both are gone.
+
+### A take nobody played (2026-09-23)
+
+- **The detector cannot tell an instrument from a click, a syllable or a
+  knock**, by design — it is amplitude-invariant so a far microphone works. So
+  whether a take was *played* is asked separately, of its pitch:
+  `pitch_evidence.py`, decided in `analysis.nothing_played`, status
+  `not_played`. TUNING_LOG.md 2026-09-23 has every number.
+- **Never let the page's pitch share decide alone.** A transcription wrong on
+  every note (a misread clef) makes a real take hold none of its written
+  pitches. Every "not played" rule requires that share to be no better than
+  chance *and* something else — no pitch held, one pitch every time on a page
+  with several, or neither an instrument's steadiness nor the page's rhythm.
+- **Count the page's pitches over the page.** Three knocks match one note, and
+  counted over what was matched every page looked like a page of one pitch.
+- **Synthetic notes must ring.** A spiccato note synthesised as 42 ms with a
+  40 ms fade-in is bow scratch, not a note, and it made the check look broken
+  on fast playing. Real strings ring on after the bow lifts; so must a test's.
+- **Speech inside a real take is not solved.** It can still skew timing; a
+  per-note pitch filter was measured and did not find the mistimed notes.
 
 ## The capture path (2026-08-24) — what an audit of it found
 
@@ -857,6 +1377,26 @@ actually made here.
   setting the scanner does not have and a file importer that refuses JPEGs. Its
   test asserted that *some* advice was given, which is how it survived. When
   writing an error, name a route that exists.
+- **A blank tile on the shelf has to say which kind of blank it is** (2026-09-17).
+  `PieceTile` draws the engraving when there is one and an empty page when there
+  is not, so a scan in flight, a scan that failed, a piece typed in by hand and
+  a piece whose backend predates the field were one silent rectangle. Nine
+  failed ones sat in the owner's library for three weeks, the way out of them
+  two screens down in `PieceScoreScreen`. The rule is `lib/library/tileState`
+  — four states, in a module because a rule inside a `.tsx` is a rule nothing
+  checks — and the unreadable one carries **Try again** and **Discard** on the
+  tile. Notation wins over status there, deliberately: a row can carry measures
+  and a stale `failed`, and a tile that hid real music behind an error would be
+  wrong about the only thing it is for.
+- **A failed scan is swept after a week, photographs first**
+  (`services/score_archive`, 2026-09-17). It is the same hole as the one below,
+  one table along: `POST /v1/scores` claims the page as it writes the row, so
+  the unclaimed-upload sweep can never see it, and nothing else ever deleted
+  one — 31.7 MB across nine rows on the live project before this existed. No
+  mark and no migration, unlike `take_archive`: the row is what gets removed, so
+  it cannot be found twice. Rows with an `analyses` or `assignments` reference
+  are left alone, and a lookup that fails counts as a reference.
+
 - **Every object in these buckets has a row somewhere.** A `scores` row because
   it became a piece, an `analyses` row because it became a take, a
   `users.avatar_url` because it became a face, or a `pending_uploads` row
@@ -883,7 +1423,7 @@ actually made here.
   deployment predating the migration can be narrow — any other failure would
   already have aborted on the three queries above, and refusing to delete an
   account over a missing table is worse than the bug being fixed.
-  **Migration 014 is applied on `intempo-dev` and nowhere
+  **Migration 014 is applied on the live project and nowhere
   else** (2026-09-02, verified against `supabase_migrations`). The paused
   `intempo` project stopped at 012, so if it is ever unpaused as production the
   sweeper finds no `pending_uploads` table there and the hole is still open on
@@ -991,3 +1531,55 @@ image it leaves the white background, two constraints pointing at the imageView
 it just deleted, and an orphan `SplashScreenLogo` resource. That was tried and
 reverted — a launch storyboard that may not compile is worse than a flash.
 The splash wants the real mark on it, so it is one job with the icon.
+---
+
+## Signing in, and where the session lives (2026-09-17)
+
+**A sign-in the server granted can still fail in the app, and did.** Supabase's
+auth log for 2026-09-17 has three password grants for one address inside twelve
+seconds — 05:45:13, 05:45:17, 05:45:25 — each answered `200` with a session,
+and the backend's first `/v1/me` at 05:45:26. Nothing returned an error all day.
+The musician saw the sign-in form again, freshly mounted and empty, twice. Read
+`DECISIONS.md`, 2026-09-17 for the chain; what follows is what to know before
+touching any of it.
+
+- **`supabase.auth.getSession()` is a storage read, every single time.**
+  `GoTrueClient.__loadSession` re-reads the store on each call — there is no
+  in-memory session to fall back on. So every `getAccessToken()`, and therefore
+  every authenticated request, depends on the store answering.
+
+- **`AsyncStorage` is IndexedDB on web** (`@react-native-async-storage` 3.x —
+  `lib/module/web-module/IndexedDBStorage.js`). There is no deadline anywhere in
+  that adapter, and `IndexedDBConnectionRegistry` caches the connection promise
+  process-wide: one `open` that never settles wedges every later read for the
+  life of the page. The session is therefore **not** kept there.
+  `data/auth/sessionStore.ts` uses `localStorage` on web, remembers what it
+  wrote, bounds every call, and never rejects. The library cache still uses
+  IndexedDB, where the data is large and a failure costs a refetch.
+
+- **Null from a storage read is not a sign-out**, and `apiFetch` still ends a
+  session on a null token — which is right, so the null has to be earned.
+  `getAccessToken` raises `SessionUnreadableError` when the store has failed and
+  produced nothing. Same rule as `backend/app/auth.py`, which answers 503 rather
+  than 401 for a key server it cannot reach: *could not check is not the same as
+  not valid.*
+
+- **`signInWithPassword` saves the session and notifies its listeners inside
+  itself**, and `_notifyAllSubscribers` **rethrows the first error a listener
+  threw** — out of the sign-in call. A screen that blows up while being told
+  about a session therefore reports that the sign-in failed, over a session that
+  exists. This app's two listeners (`useAuthStatus`, `startLibraryCache`) are
+  wrapped in `isolatedListener`; anything added beside them must be too.
+
+- **Ask the session, not the exception.** `screens/auth/authAttempt.ts` settles
+  a call that threw or stalled by checking whether there is a session, and gives
+  every auth call a deadline so a button cannot spin for ever. The rule is in a
+  module rather than in `AuthScreen` because there is no React Native testing
+  library here.
+
+- **The logs are the only witness.** `mobile/` has no logging facility on
+  purpose, so a client-side auth failure leaves no trace on the device. What
+  found this was Supabase's `auth_logs` and `edge_logs` (the latter carries the
+  user agent — an iPhone on iOS 18.6 here) read next to Render's request log.
+  Three grants and no backend request is the signature of the app discarding a
+  session, and it is visible from nowhere else.

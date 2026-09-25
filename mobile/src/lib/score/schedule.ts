@@ -1,6 +1,16 @@
-import type { Duration, ScoreJson } from '../../data/types';
+import type { Duration, ScoreJson, ScoreNote } from '../../data/types';
 import { flattenNotes, readTies } from '../notation/ties';
 import { measuresInPlayOrder } from './playOrder';
+import { midiOf } from '../notation/pitch';
+import { timeSignaturesByMeasure } from '../notation/meter';
+import { metronomePulse } from '../metronome/beats';
+import {
+  EXPRESSION_NEUTRAL,
+  SWELL_MIN_S,
+  levelsAlong,
+  metricLift,
+  velocityOf,
+} from './expression';
 
 /**
  * A score and a tempo, turned into notes with times and pitches.
@@ -90,19 +100,6 @@ const UNKNOWN_DURATION_BEATS = 1;
  */
 export const FALLBACK_BPM = 80;
 
-/** Semitones above C for each letter, before any accidental. */
-const SEMITONES: Record<string, number> = {
-  C: 0,
-  D: 2,
-  E: 4,
-  F: 5,
-  G: 7,
-  A: 9,
-  B: 11,
-};
-
-const PITCH = /^([A-G])(#|b)?(-?\d+)$/;
-
 /**
  * Scientific pitch to frequency in hertz. Null for a rest or anything
  * unparseable — a score from OCR can contain surprises, and a wrong note is
@@ -113,15 +110,13 @@ const PITCH = /^([A-G])(#|b)?(-?\d+)$/;
  * disagreed with their tuner would be a bug report.
  */
 export function frequencyOf(pitch: string): number | null {
-  const match = PITCH.exec(pitch);
-  if (!match) {
+  // The table and the arithmetic live in `notation/pitch.ts` now, because the
+  // proposal checker needs the same number and a second copy of a semitone
+  // table is how two parts of an app come to disagree about what B flat is.
+  const midi = midiOf(pitch);
+  if (midi === null) {
     return null;
   }
-  const [, letter, accidental, octave] = match;
-  const semitone =
-    SEMITONES[letter] + (accidental === '#' ? 1 : accidental === 'b' ? -1 : 0);
-  // MIDI 69 is A4. Octave 4 starts at MIDI 60.
-  const midi = (Number(octave) + 1) * 12 + semitone;
   return 440 * Math.pow(2, (midi - 69) / 12);
 }
 
@@ -134,6 +129,22 @@ export interface ScheduledNote {
   measureNumber: number;
   /** Index among sounded notes, so a playhead can name what it's on. */
   globalIndex: number;
+  /**
+   * How hard the note is played, 1–127: its dynamic, any accent, and where it
+   * falls in the bar (`expression.ts`). Absent means an unmarked note.
+   */
+  velocity?: number;
+  /**
+   * Slurred into the next note: held for its whole value, and joined to the
+   * next rather than separated from it.
+   */
+  legato?: boolean;
+  /**
+   * How the level moves while the note is held, as MIDI expression (CC 11) at
+   * its start and at its end: a long note under a hairpin. Absent, the note
+   * keeps its own shape (`expression.swell`).
+   */
+  expression?: { from: number; to: number };
 }
 
 export interface Schedule {
@@ -154,7 +165,12 @@ export interface ScheduleOptions {
   leadInS?: number;
 }
 
-const DEFAULT_ARTICULATION = 0.85;
+/**
+ * 0.85 until 2026-09-24. A bow change is short: at 0.85 a quarter at 80 had
+ * 110 ms of silence before the next note, which on a sampled string reads as
+ * a keyboard, not a bow. 0.92 keeps a gap the ear hears as separation.
+ */
+const DEFAULT_ARTICULATION = 0.92;
 
 /**
  * How long a marked note actually sounds, as a fraction of its written value.
@@ -170,14 +186,49 @@ const DEFAULT_ARTICULATION = 0.85;
  * hold it for its whole value — so it overrides the default gap entirely rather
  * than shortening it slightly less.
  *
- * An accent changes weight, not length, and this player has no dynamics; it
- * therefore sounds exactly like an unmarked note. Saying so here is the point —
- * a future reader should not have to wonder whether it was forgotten.
+ * An accent changes weight, not length, so it is not here: it is in the
+ * note's velocity (`expression.ts`), with the page's dynamics.
  */
 const ARTICULATION_LENGTH: Record<string, number> = {
   staccato: 0.5,
   tenuto: 1,
 };
+
+/**
+ * How long each grace note sounds, at most: a flick before the beat, about as
+ * fast as a finger drops. Seconds rather than beats, because it is the same
+ * flick at any tempo.
+ *
+ * Not the server's placement, and it need not be. `alignment.build_timeline`
+ * spreads a note's ornaments over `ORNAMENT_SHARE` of its run-up, a number
+ * chosen to make matching work, and a tenth of a beat out of place costs the
+ * matcher far less than an ornament missing. This is chosen to sound like a
+ * player; both put the ornament before the beat and the beat where it was.
+ */
+const GRACE_S = 0.07;
+/** The most of the note before that its ornament may take. */
+const GRACE_SHARE = 0.5;
+/** Shorter than this a grace note is a smear, not a note, and is left out. */
+const GRACE_MIN_S = 0.02;
+/** An ornament is lighter than the note it leads into. */
+const GRACE_SOFTER = 8;
+
+/**
+ * The grace notes to play before a note, or null for none.
+ *
+ * **All of them or none**, and only by name. A count with no pitches is what
+ * a reading from a photograph gives, and guessing the note would put a wrong
+ * one in front of the right one — the reference teaching a mistake. The
+ * alignment still expects the attack; it is only Listen that stays quiet.
+ */
+function ornamentOf(note: ScoreNote): number[] | null {
+  const pitches = note.grace_pitches ?? [];
+  if (pitches.length === 0 || pitches.length < (note.grace_notes ?? 0)) {
+    return null;
+  }
+  const hz = pitches.map(frequencyOf);
+  return hz.every((f): f is number => f !== null) ? hz : null;
+}
 
 /**
  * Walk the score, emitting one entry per sounded note.
@@ -219,38 +270,144 @@ export function scheduleScore(
   const ties = readTies(measures);
   // Which measure each flat note belongs to, so a scheduled note can still say.
   const measureOf: number[] = [];
+  // Where each flat note begins a bar, and whether a slur carries it into the
+  // next note or brings it from the last. Slur indices count within a bar.
+  const opensBar: boolean[] = [];
+  const slurredTo: boolean[] = [];
+  const slurredFrom: boolean[] = [];
   for (const measure of measures) {
-    for (const _ of measure.notes ?? []) {
+    const written = measure.notes ?? [];
+    written.forEach((_, local) => {
       measureOf.push(measure.measure_number);
-    }
+      opensBar.push(local === 0);
+      const slurs = measure.slurs ?? [];
+      slurredTo.push(
+        slurs.some((s) => s.start_note_index <= local && local < s.end_note_index),
+      );
+      slurredFrom.push(
+        slurs.some((s) => s.start_note_index < local && local <= s.end_note_index),
+      );
+    });
   }
+  const meters = timeSignaturesByMeasure(score);
+  // The beat each flat note starts on, for the hairpins: a crescendo is a
+  // line across beats, so it needs to know where each note falls on it. Rests
+  // and tied-over notes are counted, because a hairpin can end on either, and
+  // a dynamic written on a tied-over note still stands for what follows.
+  const onsets: number[] = [];
+  let beatsSoFar = 0;
+  for (const note of flat) {
+    onsets.push(beatsSoFar);
+    beatsSoFar += BEATS[note.duration] ?? UNKNOWN_DURATION_BEATS;
+  }
+  const levels = levelsAlong(flat, onsets, beatsSoFar);
+
+  // **An ornament on the very first note needs time before it**, and a piece
+  // that opens on one has none: nothing before the first onset but the start.
+  // So the whole piece starts that much later rather than losing the ornament
+  // or moving the note it decorates. Every onset moves together, so no note
+  // moves against another.
+  const first = flat.findIndex(
+    (note, i) => !ties.absorbed[i] && note.pitch !== 'rest' && frequencyOf(note.pitch) !== null,
+  );
+  const opening = first === -1 ? null : ornamentOf(flat[first]);
+  if (opening) {
+    const room = clock + onsets[first] * secondsPerBeat;
+    clock += Math.max(0, opening.length * GRACE_S - room);
+  }
+  let barStart = clock;
+  // Where the last sounded note started: an ornament takes its time from it.
+  // Null before the first, whose ornament may have all the silence before it.
+  let previousOnset: number | null = null;
 
   for (let i = 0; i < flat.length; i += 1) {
+    if (opensBar[i]) {
+      barStart = clock;
+    }
+    const note = flat[i];
     if (ties.absorbed[i]) {
       continue; // already sounding, as part of the note that tied into it
     }
-    const note = flat[i];
     let beats = BEATS[note.duration] ?? UNKNOWN_DURATION_BEATS;
+    let last = i;
     for (let held = i + 1; held < flat.length && ties.absorbed[held]; held += 1) {
       beats += BEATS[flat[held].duration] ?? UNKNOWN_DURATION_BEATS;
+      last = held;
     }
 
     const durationS = beats * secondsPerBeat;
-    // The note's own marking wins over the global gap; without one, the gap.
-    const sounded =
-      durationS *
-      (ARTICULATION_LENGTH[note.articulation ?? ''] ?? articulation);
+    // The note's own marking wins over everything; then a slur, which holds a
+    // note its whole value into the next; then the global gap. A tied note is
+    // slurred on if the last note of the tie is.
+    const marked = ARTICULATION_LENGTH[note.articulation ?? ''];
+    const legato = marked === undefined && slurredTo[last];
+    const sounded = durationS * (marked ?? (legato ? 1 : articulation));
     const frequency = note.pitch === 'rest' ? null : frequencyOf(note.pitch);
 
     if (frequency !== null) {
+      // **A long note under a hairpin moves while it is held.** Velocity is
+      // fixed at the attack, so the note is struck at the louder end of its
+      // stretch and CC 11 carries it from one end to the other; both act on
+      // the level by the same curve, so the ratio of the two levels is the
+      // ratio of the two expression values. A short note is left to the next
+      // attack, which arrives before the difference could be heard.
+      const from = levels.standing[i];
+      const to = levels.before(onsets[i] + sounded / secondsPerBeat);
+      const moves = sounded >= SWELL_MIN_S && Math.abs(to - from) >= 1;
+      const peak = Math.max(from, to);
+      const pulse = metronomePulse(meters.get(measureOf[i]));
+      const velocity = velocityOf({
+        dynamic: levels.attack[i] + (moves ? peak - from : 0),
+        articulation: note.articulation,
+        metric: metricLift((clock - barStart) / secondsPerBeat, pulse),
+        slurredFrom: slurredFrom[i],
+        index: globalIndex,
+      });
+      const expression = moves
+        ? {
+            from: Math.round((EXPRESSION_NEUTRAL * from) / peak),
+            to: Math.round((EXPRESSION_NEUTRAL * to) / peak),
+          }
+        : undefined;
+
+      // **The ornament first, because it is played first**, ending exactly
+      // where the note it decorates begins. It takes its time from the note
+      // before — never more than `GRACE_SHARE` of it, or all of the silence
+      // before the first note — and never the note's own onset, which is
+      // where the analysis will listen for it.
+      const ornament = ornamentOf(note);
+      if (ornament) {
+        const room =
+          previousOnset === null ? clock : (clock - previousOnset) * GRACE_SHARE;
+        const each = Math.min(GRACE_S, room / ornament.length);
+        if (each >= GRACE_MIN_S) {
+          ornament.forEach((graceHz, k) => {
+            notes.push({
+              startS: clock - each * (ornament.length - k),
+              durationS: each,
+              frequency: graceHz,
+              measureNumber: measureOf[i],
+              globalIndex,
+              velocity: Math.max(1, velocity - GRACE_SOFTER),
+              legato: true,
+            });
+            globalIndex += 1;
+          });
+        }
+      }
+
       notes.push({
         startS: clock,
         durationS: sounded,
         frequency,
         measureNumber: measureOf[i],
         globalIndex,
+        velocity,
+        ...(legato ? { legato } : {}),
+        ...(expression ? { expression } : {}),
       });
       globalIndex += 1;
+      previousOnset = clock;
 
       // **The rest of the chord, at the same instant.** A double stop played
       // back as its lower note alone is not the piece: the demo fixture opens
@@ -269,6 +426,9 @@ export function scheduleScore(
           frequency: chordHz,
           measureNumber: measureOf[i],
           globalIndex: globalIndex - 1,
+          velocity,
+          ...(legato ? { legato } : {}),
+          ...(expression ? { expression } : {}),
         });
       }
     }
@@ -306,15 +466,22 @@ export function startAtMeasure(schedule: Schedule, measureNumber: number): Sched
   }
 
   const offset = first.startS;
+  // Renumbered, because `globalIndex` has to index the notes actually being
+  // played — by moment, not by position, so a chord's members keep sharing
+  // one index as they do from the top (`scheduleScore`).
+  const renumbered = new Map<number, number>();
   const notes = schedule.notes
     .filter((note) => note.startS >= offset)
-    .map((note, index) => ({
-      ...note,
-      startS: note.startS - offset,
-      // Renumbered, because `globalIndex` is what a playhead uses to say which
-      // note is sounding, and it has to index the notes actually being played.
-      globalIndex: index,
-    }));
+    .map((note) => {
+      if (!renumbered.has(note.globalIndex)) {
+        renumbered.set(note.globalIndex, renumbered.size);
+      }
+      return {
+        ...note,
+        startS: note.startS - offset,
+        globalIndex: renumbered.get(note.globalIndex)!,
+      };
+    });
 
   return {
     ...schedule,

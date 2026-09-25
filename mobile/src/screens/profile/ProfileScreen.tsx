@@ -8,15 +8,15 @@ import appConfig from '../../../app.json';
 import { ConfirmDialog } from '../../components/overlays/ConfirmDialog';
 import {
   Avatar,
-  Card,
   EmptyState,
   LoadingState,
   PageHeader,
   ScreenContainer,
   SecondaryButton,
-  SectionHeader,
+  RuledHeading,
   SegmentedControl,
   Text,
+  ToggleRow,
 } from '../../components/primitives';
 import { signOut } from '../../data/auth/session';
 import { useMe } from '../../data/hooks/useMe';
@@ -24,18 +24,23 @@ import { useUpdateProfile, useUploadAvatar } from '../../data/hooks/useProfile';
 import type { Musician } from '../../data/types';
 import { preferences, usePreferences } from '../../data/preferences';
 import type { Instrument, MetronomeMode } from '../../data/types';
-import { describeLoadError } from '../../data/api/describeError';
+import { describeLoadError } from '../../data/describeLoadError';
+import { metronomeChoices } from '../../lib/record/metronomeChoice';
 import {
   ProfilePhotoSaveError,
   saveProfilePhoto,
   type ProfilePhotoSelection,
 } from '../../data/profile/savePhoto';
-import { spacing } from '../../design';
-import { formatRole, formatTier } from '../../lib/format';
+import { Camera } from '../../components/icons';
+import {
+  BORDER_WIDTH,
+  colors,
+  ICON_STROKE_WIDTH,
+  spacing,
+} from '../../design';
+import { formatTier } from '../../lib/format';
 import type { RootNavigation } from '../../navigation/types';
 import { AccountRow } from './AccountRow';
-import { LinkRow } from './LinkRow';
-import { ToggleRow } from './ToggleRow';
 import { loadStateFor } from '../../lib/loadState';
 
 /**
@@ -206,25 +211,62 @@ export function ProfileScreen() {
           }
           style={({ pressed }) => (pressed ? styles.pressed : undefined)}
         >
-          <Avatar source={photoPreview ?? musician.avatarUrl} size={AVATAR_SIZE} />
+          <Avatar
+            source={photoPreview ?? musician.avatarUrl}
+            size={AVATAR_SIZE}
+            initial={musician.displayName ?? musician.email}
+          />
+          {/*
+            **The affordance, instead of a sentence explaining it.** This block
+            used to carry "Choose your profile picture to change it." under the
+            avatar — a caption doing the job a control should do, which §3 calls
+            out by name: a drawn affordance must do the thing it depicts, and
+            the corollary is that a thing which does something should look like
+            it. A camera badge is the convention every phone already teaches.
+          */}
+          <View style={styles.avatarBadge}>
+            <Camera
+              size={14}
+              strokeWidth={ICON_STROKE_WIDTH}
+              color={colors.onDark}
+            />
+          </View>
         </Pressable>
 
-        <Text variant="body" style={styles.identityEmail} numberOfLines={2}>
-          {musician.email}
-        </Text>
+        {/*
+          The name, then the address (`redesign/Profile.dc.html`): the name is
+          who this is, the address is which account. An account that has not
+          given a name shows the address alone, in ink, rather than a blank
+          where a name would be.
+        */}
+        <View style={styles.identityText}>
+          {musician.displayName ? (
+            <Text variant="pieceTitle" numberOfLines={1}>
+              {musician.displayName}
+            </Text>
+          ) : null}
+          <Text
+            variant="metadataSmall"
+            color={musician.displayName ? 'textTertiary' : 'textPrimary'}
+            style={[styles.identityEmail, musician.displayName ? styles.emailUnderName : null]}
+            numberOfLines={2}
+          >
+            {musician.email}
+          </Text>
+        </View>
       </View>
 
-      <Text
-        variant="metadataSmall"
-        color={photoError ? 'textSecondary' : 'textTertiary'}
-        style={styles.photoNote}
-      >
-        {photoError
-          ? photoError
-          : photoBusy
-            ? 'Saving your profile picture…'
-            : 'Choose your profile picture to change it.'}
-      </Text>
+      {/* Only when there is something to say. Idle, the badge says it. */}
+      {photoError || photoBusy ? (
+        <Text
+          variant="metadataSmall"
+          color={photoError ? 'textSecondary' : 'textTertiary'}
+          accessibilityLiveRegion="polite"
+          style={styles.photoNote}
+        >
+          {photoError ?? 'Saving your profile picture…'}
+        </Text>
+      ) : null}
 
       {photoError && pendingPhoto ? (
         <SecondaryButton
@@ -239,147 +281,105 @@ export function ProfileScreen() {
         />
       ) : null}
 
-      <SectionHeader label="Account" style={styles.section} />
-      <Card padded={false}>
-        <View style={styles.rows}>
-          <AccountRow
-            label="Plan"
-            value={formatTier(musician.tier)}
-            divided={false}
-          />
-          <AccountRow label="Role" value={formatRole(musician.role)} />
-          {/*
-            The quota, before it is ever hit. `/v1/me` has carried this all
-            along and nothing read it, so the only way to learn about the limit
-            was to be refused by it — right after playing something. The
-            backend's own note on `UsageResponse` says as much: "a paywall that
-            only appears at the moment of refusal is a paywall that ambushes
-            someone who has just finished playing."
-
-            Absent for unlimited tiers, and absent when the server didn't
-            report it — that is "unknown", not "unlimited", and a row saying
-            either would be a guess.
-          */}
-          {usage ? <AccountRow label="Analyses" value={usage} /> : null}
-          {/*
-            The studio's name isn't on `/v1/me` — only its id, which means
-            nothing to the person reading it. Confirm the membership and leave
-            the row out entirely for the musicians who have none.
-          */}
-          {musician.studioId ? (
-            <AccountRow label="Studio" value="Connected" />
-          ) : null}
-          <LinkRow
-            label="Email"
-            value={musician.email}
-            onPress={() => navigation.navigate('ChangeEmail')}
-          />
-          <LinkRow
-            label="Password"
-            onPress={() => navigation.navigate('ChangePassword')}
-          />
-        </View>
-      </Card>
-
-      <SectionHeader label="Practice" style={styles.section} />
+      <RuledHeading label="Account" rule="borderStrong" style={styles.firstSection} />
       {/*
-        **The way into the warmup, and the only one.** It was a panel on Today
-        until Today became one photograph with one action on it; a screen
-        nothing opens is dead code on a phone, where there is no address bar
-        (`navigationReachability.test.ts`). This section is where the
-        instrument that decides the exercise is already chosen, which makes it
-        the honest home for the exercise itself rather than a spare corner.
+        **A band, not a floating card, and the alignment is why.** Keeping one
+        surface for Account was the right call — it groups a set of related
+        facts, which is what §3 law 3 reserves a container for. But a card sits
+        *inside* the screen gutter and then insets its own content, so its rows
+        started 16pt right of the bare rows below and the eye had two left edges
+        to track down one screen. That shipped in PR #103 and this fixes it.
+
+        Full-bleed with its content at the gutter, the grouping survives and
+        every row on the screen shares one vertical. Square, because a rounded
+        corner touching the screen edge reads as a mistake.
       */}
-      <Card padded={false} style={styles.settingCard}>
-        <View style={styles.rows}>
-          <LinkRow
-            label="Daily warmup"
-            onPress={() => navigation.navigate('Warmup')}
-            divided={false}
-          />
-        </View>
-      </Card>
+      {/*
+        Rows on the page, not in a band. The band grouped these on a white
+        surface run to both edges; the redesign groups them the way it groups
+        every section, with a heavy rule above and hairlines between, so
+        Account reads as one of five sections rather than the one in a box.
+        Role is gone with it — it restated the kind of account in a word the
+        musician chose at sign-up and cannot change here.
+      */}
+      <View>
+        <AccountRow label="Plan" value={formatTier(musician.tier)} ruled={false} />
+        {/*
+          The quota, before it is ever hit. `/v1/me` has carried this all
+          along; the only other way to learn about the limit is to be refused
+          by it right after playing something. Absent for unlimited tiers and
+          when the server did not report it — "unknown" is not "unlimited".
+        */}
+        {usage ? <AccountRow label="Analyses" value={usage} /> : null}
+        {/*
+          The studio's name is not on `/v1/me`, only its id, which means
+          nothing to the person reading it. The membership, and nothing for
+          musicians who have none.
+        */}
+        {musician.studioId ? <AccountRow label="Studio" value="Connected" /> : null}
+        <AccountRow label="Email" onPress={() => navigation.navigate('ChangeEmail')} />
+        <AccountRow label="Password" onPress={() => navigation.navigate('ChangePassword')} />
+      </View>
 
-      <Card style={styles.settingCard}>
-        <Text variant="button">Instrument</Text>
-        <Text
-          variant="metadataSmall"
-          color="textTertiary"
-          style={styles.settingNote}
-        >
-          Sets the instrument sound for Listen, and the warmup above.
+      <RuledHeading label="Practice" rule="borderStrong" style={styles.section} />
+      <View style={[styles.setting, styles.settingFirst]}>
+        <Text variant="rowLabel" style={styles.settingTitle}>
+          Instrument
         </Text>
-
         <SegmentedControl
           label="Instrument"
           options={INSTRUMENT_OPTIONS}
           value={settings.instrument}
-          onChange={(instrument: Instrument) =>
-            preferences.setInstrument(instrument)
-          }
-          style={styles.control}
+          onChange={(instrument: Instrument) => preferences.setInstrument(instrument)}
         />
-      </Card>
+      </View>
 
-      <Card>
-        <Text variant="button">Metronome</Text>
-        <Text
-          variant="metadataSmall"
-          color="textTertiary"
-          style={styles.settingNote}
-        >
-          How the beat is marked while you record.
+      <View style={styles.setting}>
+        <Text variant="rowLabel" style={styles.settingTitle}>
+          Metronome
         </Text>
-
         <SegmentedControl
           label="Metronome"
           options={METRONOME_OPTIONS}
           value={settings.metronomeMode}
           onChange={(mode: MetronomeMode) => preferences.setMetronomeMode(mode)}
-          style={styles.control}
         />
-
         {settings.metronomeMode === 'audio_with_headphones' ? (
-          <Text
-            variant="metadataSmall"
-            color="textTertiary"
-            style={styles.settingNote}
-          >
-            Use headphones — a metronome over the speaker ends up in the
-            recording and throws the analysis off. This is the take only; the
-            count-in always ticks, and is discarded before anything is sent.
+          <Text variant="metadataSmall" color="textTertiary" style={styles.settingCaveat}>
+            Use headphones, or the click ends up in the recording.
           </Text>
         ) : null}
-      </Card>
+      </View>
 
-      <SectionHeader label="Preferences" style={styles.section} />
-      <Card padded={false}>
-        <View style={styles.rows}>
-          <ToggleRow
-            label="Haptic feedback"
-            description="A short tap when a button or the shutter responds."
-            value={settings.haptics}
-            onChange={preferences.setHaptics}
-            divided={false}
-          />
-          <ToggleRow
-            label="Reduce motion"
-            description="Hold back animation. Already on if your device asks for it."
-            value={settings.reduceMotion}
-            onChange={preferences.setReduceMotion}
-          />
-        </View>
-      </Card>
+      {/*
+        **The warmup's only door**, and after the two settings rather than
+        before them: the redesign's Practice section opens on the instrument,
+        which is the choice the warmup is built from. A screen nothing opens is
+        dead code on a phone (`navigationReachability.test.ts`).
+      */}
+      <AccountRow label="Daily warmup" onPress={() => navigation.navigate('Warmup')} />
 
-      <SectionHeader label="Data & privacy" style={styles.section} />
-      <Card padded={false}>
-        <View style={styles.rows}>
+      <RuledHeading label="Preferences" rule="borderStrong" style={styles.section} />
+      <ToggleRow
+        label="Haptic feedback"
+        divided={false}
+        value={settings.haptics}
+        onChange={preferences.setHaptics}
+      />
+      <ToggleRow
+        label="Reduce motion"
+        value={settings.reduceMotion}
+        onChange={preferences.setReduceMotion}
+      />
+
+      <RuledHeading label="Data & privacy" rule="borderStrong" style={styles.section} />
+      <View>
           <ToggleRow
             label="Help improve score reading"
-            description="Allow corrected bars and their sheet-music photos to be kept for improving the reader. Turning this off deletes what was kept."
+            divided={false}
+            description="Keep your corrected bars and their photos to train the reader. Off deletes them."
             value={musician.trainingConsent}
             onChange={(value) => void changeTrainingConsent(value)}
-            divided={false}
             disabled={saveConsent.isPending}
           />
           {consentError ? (
@@ -392,44 +392,31 @@ export function ProfileScreen() {
               {consentError}
             </Text>
           ) : null}
-          <LinkRow
+          <AccountRow
             label="Download my data"
             onPress={() => navigation.navigate('ExportData')}
           />
-          <LinkRow
+          <AccountRow
             label="Delete account"
             value="Permanent"
             onPress={() => navigation.navigate('DeleteAccount')}
           />
-        </View>
-      </Card>
+      </View>
 
-      <SectionHeader label="About" style={styles.section} />
-      <Card padded={false}>
-        <View style={styles.rows}>
+      <RuledHeading label="About" rule="borderStrong" style={styles.section} />
+      <View>
+          <AccountRow label="Version" value={appConfig.expo.version} ruled={false} />
+          <AccountRow label="Help" onPress={() => navigation.navigate('Help')} />
           <AccountRow
-            label="Version"
-            value={appConfig.expo.version}
-            divided={false}
-          />
-          <LinkRow
-            label="Help & connection"
-            onPress={() => navigation.navigate('Help')}
-          />
-          <LinkRow
             label="Privacy"
             onPress={() => navigation.navigate('Legal', { document: 'privacy' })}
           />
-          <LinkRow
+          <AccountRow
             label="Terms"
             onPress={() => navigation.navigate('Legal', { document: 'terms' })}
           />
-          <LinkRow
-            label="Open source"
-            onPress={() => navigation.navigate('Acknowledgements')}
-          />
-        </View>
-      </Card>
+          <AccountRow label="Open source" onPress={() => navigation.navigate('Acknowledgements')} />
+      </View>
 
       <SecondaryButton
         label={signingOut ? 'Signing out…' : 'Sign out'}
@@ -463,6 +450,9 @@ export function ProfileScreen() {
 /** Large enough to carry a face, short of a hero portrait. */
 const AVATAR_SIZE = 76;
 
+/** The camera badge's diameter. Large enough to read, small enough to sit on the rim. */
+const BADGE_SIZE = 26;
+
 /**
  * The `metronome_mode` enum, in a musician's words. "Audio" carries the
  * headphones caveat below the control rather than in the label, where it
@@ -487,12 +477,20 @@ const INSTRUMENT_OPTIONS = [
   { value: 'double_bass' as const, label: 'Bass' },
 ];
 
-const METRONOME_OPTIONS = [
-  { value: 'off' as const, label: 'Off' },
-  { value: 'visual' as const, label: 'Visual' },
-  { value: 'haptic' as const, label: 'Haptic' },
-  { value: 'audio_with_headphones' as const, label: 'Audio' },
-];
+/**
+ * The four modes, from the same list the record screen's picker offers.
+ *
+ * **It was a second copy of them**, written here when this was the only place
+ * a mode could be chosen. `lib/record/metronomeChoice.ts` is now that list —
+ * typed as a `Record<MetronomeMode, …>`, so a fifth mode stops compiling until
+ * it is described — and two hand-written enumerations of one enum is exactly
+ * the drift the segmented control cannot show you: it would simply be missing
+ * an option, on the screen a musician was sent to to find it.
+ */
+const METRONOME_OPTIONS = metronomeChoices().map(({ mode, label }) => ({
+  value: mode,
+  label,
+}));
 
 const styles = StyleSheet.create({
   pressed: {
@@ -508,7 +506,14 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: spacing.lg,
-    marginTop: spacing.sm,
+    marginTop: 22,
+  },
+  identityText: {
+    flex: 1,
+    minWidth: 0,
+  },
+  emailUnderName: {
+    marginTop: 3,
   },
   identityEmail: {
     flexShrink: 1,
@@ -529,20 +534,65 @@ const styles = StyleSheet.create({
     minWidth: 0,
     ...Platform.select({ web: { wordBreak: 'break-all' as const }, default: {} }),
   },
-  settingCard: {
-    marginBottom: spacing.md,
+  /**
+   * A settings block standing on the page instead of on a card.
+   *
+   * §3 law 3 — the background is a compositional surface, and Profile was the
+   * one screen in the app that had turned every section into a card (seven of
+   * them). The account block keeps its card because it genuinely groups a set
+   * of related facts; a lone control with a note above it does not.
+   */
+  setting: {
+    paddingVertical: 14,
+    borderTopWidth: BORDER_WIDTH,
+    borderTopColor: colors.border,
   },
+  /** The first under a heading: the heading's rule is the line above it. */
+  settingFirst: {
+    borderTopWidth: 0,
+  },
+  settingTitle: {
+    marginBottom: 10,
+  },
+  /**
+   * The camera badge on the avatar.
+   *
+   * Sits on the circle's lower-right, where every phone puts it. Ringed in the
+   * page background so it reads as attached to the avatar rather than floating
+   * over whatever is behind it.
+   */
+  avatarBadge: {
+    position: 'absolute',
+    right: -2,
+    bottom: -2,
+    width: BADGE_SIZE,
+    height: BADGE_SIZE,
+    borderRadius: BADGE_SIZE / 2,
+    backgroundColor: colors.accent,
+    borderWidth: 2,
+    borderColor: colors.bg,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  /*
+    **Small, because the rows are ruled on top.** A section's last row has no
+    line under it, so the space before the next heading's rule is read as that
+    row's own height: at 26pt "Password" looked half as tall again as "Email"
+    above it (owner, 2026-09-23: "why is password so big"). At 8pt the next
+    heading's heavier rule closes the row where a hairline would have, and the
+    heading's own padding does the separating.
+  */
   section: {
-    marginTop: spacing['2xl'],
+    marginTop: spacing.sm,
   },
-  rows: {
-    paddingHorizontal: spacing.lg,
+  /** After the photograph and name, not after a row: that block needs room. */
+  firstSection: {
+    marginTop: spacing.xl,
   },
-  settingNote: {
-    marginTop: spacing.xs,
-  },
-  control: {
-    marginTop: spacing.lg,
+  settingCaveat: {
+    marginTop: spacing.sm,
+    fontSize: 12,
+    lineHeight: 17,
   },
   signOut: {
     marginTop: spacing['2xl'],

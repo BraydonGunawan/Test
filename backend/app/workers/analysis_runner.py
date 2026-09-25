@@ -20,16 +20,20 @@
 from __future__ import annotations
 
 import logging
+import tempfile
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 import httpx
 
 from app.db import get_service_client
-from app.models.analysis import Instrument
 from app.services import audio as audio_svc
+from app.services.audio_intake import inspect_upload
+from app.services.audio_config import load_audio_config
 from app.services.audio_storage import AudioStorageError, readable_audio_url
 from app.services.take_archive import keep_playback_copy
 from app.services.analysis import analyze
+from app.services.storage_origin import origin_of
 from app.services.take_comparison import comparison_key
 from app.services.long_rests import shorten_long_rests
 from app.services.start_at import start_from_measure
@@ -133,7 +137,24 @@ def download_audio(url: str, *, expected_origin: str | None = None) -> bytes:
                         f"download returned status {response.status_code}"
                     )
                 final = response.url
-                final_origin = f"{final.host}:{final.port}"
+                # **`origin_of`, not an f-string.** `httpx.URL.port` is `None`
+                # when the port is the scheme's default, so
+                # `f"{final.host}:{final.port}"` renders a real
+                # `https://x.supabase.co/...` as `x.supabase.co:None` — while
+                # the caller's `expected_origin` comes from `storage_origin()`,
+                # which fills the default in and says `x.supabase.co:443`. The
+                # two never match, so the comparison below fired on every
+                # legitimate fetch against real storage.
+                #
+                # Invisible to the suite because every test here serves from a
+                # local port, which is explicit and therefore not None. The one
+                # shape that is never exercised is the only shape production
+                # has.
+                #
+                # This is the drift `services/storage_origin` was extracted to
+                # stop, recurring in the same two functions: both had a private
+                # copy of what `origin_of` already does. Now neither does.
+                final_origin = origin_of(str(final)) or f"{final.host}"
                 if expected_origin and final_origin != expected_origin:
                     raise AudioFetchError(
                         "audio download redirected off the storage host "
@@ -141,9 +162,7 @@ def download_audio(url: str, *, expected_origin: str | None = None) -> bytes:
                     )
                 declared = response.headers.get("content-length")
                 if declared and declared.isdigit() and int(declared) > MAX_AUDIO_BYTES:
-                    raise AudioFetchError(
-                        f"audio larger than {MAX_AUDIO_BYTES} bytes"
-                    )
+                    raise AudioFetchError(f"audio larger than {MAX_AUDIO_BYTES} bytes")
                 chunks: list[bytes] = []
                 total = 0
                 for chunk in response.iter_bytes():
@@ -158,6 +177,48 @@ def download_audio(url: str, *, expected_origin: str | None = None) -> bytes:
     except httpx.RequestError as exc:
         raise AudioFetchError(f"download failed: {exc}") from exc
     return b"".join(chunks)
+
+
+#: The legs of a run, in the order they happen.
+#:
+#: **Written because `status` could not say this.** It has one value for the
+#: whole run — `processing` — and a take costs about 150 seconds on the
+#: deployed instance, so the app had nothing finer to show than two lines of
+#: static text for two and a half minutes. A musician cannot tell that from a
+#: hang.
+#:
+#: The order is the order `run_analysis` performs them, and the app's bar
+#: advances on these transitions rather than on a clock: a bar driven by
+#: elapsed time is a drawn affordance that does not do what it depicts, which
+#: `CLAUDE.md` §3 rules out.
+#:
+#: `listening` is the long one — onset detection over the whole take — and it
+#: is deliberately one leg rather than several. Splitting it would need
+#: `analyze()` to report into the worker, and a progress callback threaded
+#: through the pipeline to make a bar move more smoothly is the wrong trade
+#: against the analysis staying a pure function of its inputs.
+STAGES: tuple[str, ...] = (
+    "fetching",
+    "checking",
+    "decoding",
+    "listening",
+    "saving",
+)
+
+
+def _stage(client, analysis_id: str, stage: str) -> None:
+    """Record which leg the run has reached.
+
+    **Never raises.** A failed progress write must not fail an analysis that
+    is otherwise fine: this is advisory, `status` remains the authority, and a
+    musician losing the bar is a smaller harm than losing the take. A row
+    written before the column existed, or a database that has not taken the
+    migration, lands here too.
+    """
+    try:
+        _update(client, analysis_id, {"stage": stage, "updated_at": _now_iso()})
+    except Exception:  # noqa: BLE001 — advisory, see above
+        log.debug("analysis %s: could not record stage %s", analysis_id, stage)
 
 
 def run_analysis(analysis_id: str) -> None:
@@ -187,7 +248,11 @@ def run_analysis(analysis_id: str) -> None:
             "SUPABASE_URL matches the one the API uses."
         )
 
-    _update(client, analysis_id, {"status": "processing", "updated_at": _now_iso()})
+    _update(
+        client,
+        analysis_id,
+        {"status": "processing", "stage": STAGES[0], "updated_at": _now_iso()},
+    )
 
     try:
         # Rows keep a durable key-shaped reference, never the five-minute PUT
@@ -212,6 +277,40 @@ def run_analysis(analysis_id: str) -> None:
             score = start_from_measure(score, int(row["from_measure"]))
         if row.get("skip_long_rests"):
             score = shorten_long_rests(score).score
+        # **Inspected before it is decoded, not after.**
+        #
+        # Until a musician could upload a file, the app authored every byte
+        # that reached here: it records WAV, the bucket caps the size, and the
+        # extension was ours to choose. A picker ends all three, and what sits
+        # downstream of this line is `librosa.load` -> `audioread` -> ffmpeg,
+        # which is not a parser to hand arbitrary input.
+        #
+        # `services/audio_intake` checks the bytes rather than the name and
+        # reads the length out of the container header. A refusal here is a
+        # sentence for the musician, not an exception: this runs in a worker,
+        # and an exception leaves the row `analysing` forever.
+        # Spilled to a file because both halves of the inspection want one:
+        # `soundfile.info` and the MP4 atom walk read headers by seeking, not
+        # by holding the whole thing. `load_audio_bytes` below spills too, for
+        # the same reason — one more temp file on the path that refuses, none
+        # on the path that does not.
+        _stage(client, analysis_id, "checking")
+        with tempfile.NamedTemporaryFile(suffix=".upload") as spill:
+            spill.write(audio_bytes)
+            spill.flush()
+            intake = inspect_upload(
+                Path(spill.name),
+                max_duration_s=load_audio_config().intake.max_duration_s,
+                max_bytes=MAX_AUDIO_BYTES,
+            )
+        if not intake.accepted:
+            log.warning(
+                "analysis %s: refused at intake — %s", analysis_id, intake.refusal
+            )
+            _finish_failed(client, analysis_id, intake.code or "audio_unreadable")
+            return
+
+        _stage(client, analysis_id, "decoding")
         y, sr = audio_svc.load_audio_bytes(audio_bytes)
         # The one caller that has ever set this. `analyze()` has taken a
         # `double_bass` flag since Batch 3 — a high-pass filter and a lower
@@ -221,11 +320,24 @@ def run_analysis(analysis_id: str) -> None:
         #
         # Read from the row rather than passed in: the work happens after the
         # response is sent, so the row is the only thing that survives.
+        _stage(client, analysis_id, "listening")
+        trace: dict = {}
         result = analyze(
             (y, sr),
             score,
             float(row["target_bpm"]),
-            double_bass=row.get("instrument") == Instrument.double_bass.value,
+            # **The instrument, not a boolean about one of them.** This read
+            # `instrument == "double_bass"`, which is why three of the four
+            # string instruments shared the path tuned for a violin: the
+            # analysis was never told which one it was hearing. A viola's open
+            # C is 131 Hz and a cello's is 65 Hz, and both arrived here as
+            # "not a bass".
+            #
+            # Passed through as the row has it, `None` included. A take whose
+            # row predates the column resolves to the flat threshold with no
+            # filter — what it has always had — rather than being guessed at.
+            instrument=row.get("instrument"),
+            trace=trace,
         )
         # Stamped on the model, not bolted onto the dump, so `AnalysisResult`
         # stays the whole truth about what an analysis result contains.
@@ -245,6 +357,10 @@ def run_analysis(analysis_id: str) -> None:
         analysis_id,
         {
             "status": "done",
+            # Cleared rather than left on the last leg: a finished run has no
+            # leg to be on, and a row reading `done` + `listening` invites a
+            # reader to believe one of the two.
+            "stage": None,
             "result_json": result_payload,
             "alignment_quality": result.quality,
             "failure_reason": None,
@@ -262,7 +378,30 @@ def run_analysis(analysis_id: str) -> None:
     # `_finish_failed` and turn a judged take into a failed one; the whole
     # module is best effort and returns None rather than raising, and the row
     # is already `done` either way.
+    _keep_diagnostics(client, analysis_id, trace)
     keep_playback_copy(client, analysis_id, str(row["audio_url"]), audio_bytes)
+
+
+def _keep_diagnostics(client, analysis_id: str, trace: dict) -> None:
+    """Store the analysis's working on the row, as a separate write.
+
+    **Separate, and after the verdict,** so nothing about it can cost a take
+    its result: the column arrives with migration 027, and a project that has
+    not had it applied answers this write with an error — which is logged here
+    and goes no further, exactly as a failed playback copy does.
+
+    What it is for: the first real double-bass takes were refused as "not
+    played" and as not lining up, and why could only be read from a log on a
+    machine nobody could reach. See `analyze`'s `trace`.
+    """
+    if not trace:
+        return
+    try:
+        client.table("analyses").update({"diagnostics": trace}).eq(
+            "id", analysis_id
+        ).execute()
+    except Exception:  # noqa: BLE001 — a diagnostic must never cost a verdict
+        log.warning("analysis %s: could not store diagnostics", analysis_id, exc_info=True)
 
 
 def _fetch_analysis(client, analysis_id: str) -> dict | None:
@@ -294,7 +433,12 @@ def _finish_failed(client, analysis_id: str, reason: str) -> None:
     _update(
         client,
         analysis_id,
-        {"status": "failed", "failure_reason": reason, "updated_at": _now_iso()},
+        {
+            "status": "failed",
+            "stage": None,
+            "failure_reason": reason,
+            "updated_at": _now_iso(),
+        },
     )
 
 

@@ -13,20 +13,19 @@ import {
 import { describePagePosition, pageAtOffset } from '../../lib/score/pageIndex';
 import { Stave } from '../../components/notation/Stave';
 import { ScoreThumbnail } from '../../components/pieces/ScoreThumbnail';
-import { InlineCameraCapture } from '../../components/pieces/InlineCameraCapture';
-import { captureSession } from '../../data/captureSession';
 import { ListenButton } from '../../components/score/ListenButton';
 import { PlaybackSettings } from '../../components/score/PlaybackSettings';
 import { TranscribingPanel } from '../../components/score/TranscribingPanel';
 import {
   EmptyState,
   LoadingState,
-  MetadataRow,
+  BackLink,
   PageHeader,
   ScreenContainer,
   SecondaryButton,
   SegmentedControl,
   Text,
+  ToggleRow,
 } from '../../components/primitives';
 import { BottomSheet } from '../../components/overlays/BottomSheet';
 import { ConfirmDialog } from '../../components/overlays/ConfirmDialog';
@@ -42,15 +41,18 @@ import {
   colors,
   MIN_TOUCH_TARGET,
   pressedOpacity,
+  radii,
   spacing,
 } from '../../design';
+import { SCREEN_GUTTER } from '../../components/primitives/ScreenContainer';
+import { ROW_PADDING_VERTICAL } from '../../components/rowMetrics';
 import {
   describeOmissions,
   describeUndrawnScore,
   staveScoreFor,
 } from '../../lib/notation/fromScore';
 import { shortenLongRests, skippableBars } from '../../lib/notation/longRests';
-import { CLEF_LABELS, clefSummary, meterSummary } from '../../lib/notation/scoreSummary';
+import { CLEF_LABELS } from '../../lib/notation/clefLabels';
 import {
   scheduleScore,
   soundingMeasureAt,
@@ -59,7 +61,6 @@ import {
 } from '../../lib/score';
 import { practiceTempo, usePracticeTempos } from '../../data/practiceTempo';
 import { bpmForMarking } from '../../lib/tempoMarking';
-import { formatTempo } from '../../lib/tempo';
 import {
   describeConfidence,
   describeProblemMeasures,
@@ -72,6 +73,10 @@ import {
   timeSignatureDigits,
 } from '../../lib/notation/keySignature';
 import { loadStateFor } from '../../lib/loadState';
+import { barCells, barGridSummary } from '../../lib/notation/barGrid';
+import { proposalsFor, proposalsSummary } from '../../lib/notation/proposals';
+import { usePreferences } from '../../data/preferences';
+import { TrailingChevron } from '../../components/primitives/TrailingChevron';
 
 /** Read from a stand, not glanced at — the same size the warmup page uses. */
 const STAVE_SCALE = 1.25;
@@ -171,10 +176,11 @@ export function PieceScoreScreen() {
     params: { pieceId: params.pieceId },
   });
   const { data: piece, isError } = usePiece(params.pieceId);
+  const { instrument } = usePreferences();
   const load = loadStateFor({ isError, hasData: piece !== undefined });
 
   const accept = useAcceptTranscription(params.pieceId);
-  const reread = useRetranscribe(params.pieceId);
+  const reread = useRetranscribe();
   const setClef = useSetClef(params.pieceId);
   const [confirmingAccept, setConfirmingAccept] = useState(false);
   const [pickingMeasure, setPickingMeasure] = useState(false);
@@ -209,7 +215,6 @@ export function PieceScoreScreen() {
    */
   const [pageWidth, setPageWidth] = useState(0);
   const [pageIndex, setPageIndex] = useState(0);
-  const [showCamera, setShowCamera] = useState(false);
   const skippable = useMemo(() => skippableBars(piece?.score), [piece?.score]);
   const heard = useMemo(() => {
     if (!piece?.score) {
@@ -329,8 +334,8 @@ export function PieceScoreScreen() {
     return (
       <ScreenContainer>
         <PageHeader
-          eyebrow={piece.composer}
           title={piece.title}
+          titleSize="hero"
           onBack={goBack}
           backLabel="Back to piece"
         />
@@ -343,22 +348,11 @@ export function PieceScoreScreen() {
   }
 
   if (piece.transcriptionStatus === 'failed') {
-    // A primitive, not the whole record — nothing to go stale in the closure
-    // between this render and the sheet's next capture. Same reasoning as
-    // `PieceDetailScreen`'s identical line.
-    const pieceId = piece.id;
-    function handleCameraCapture(uri: string) {
-      captureSession.reset({ attachToPieceId: pieceId });
-      captureSession.capture(uri);
-      setShowCamera(false);
-      navigation.navigate('CapturedPages');
-    }
-
     return (
       <ScreenContainer>
         <PageHeader
-          eyebrow={piece.composer}
           title={piece.title}
+          titleSize="hero"
           onBack={goBack}
           backLabel="Back to piece"
         />
@@ -377,12 +371,12 @@ export function PieceScoreScreen() {
           megabytes to solve a problem the megabytes never caused.
         */}
         <EmptyState
-          title="This page couldn't be read"
+          title="Couldn't read this page"
           description={
             piece.transcriptionError ??
-            'Something went wrong reading this page.'
+            'Something went wrong.'
           }
-          actionLabel={reread.isPending ? 'Reading again…' : 'Try reading it again'}
+          actionLabel={reread.isPending ? 'Reading again…' : 'Try again'}
           // The label said it was working; the button carried on accepting
           // taps, and each one started another reading of the same page. The
           // server refuses the second now, but a musician should not have to
@@ -390,12 +384,12 @@ export function PieceScoreScreen() {
           actionDisabled={reread.isPending}
           onActionPress={() => {
             setAcceptError(null);
-            reread.mutate(undefined, {
+            reread.mutate(params.pieceId, {
               onError: (cause) =>
                 setAcceptError(
                   cause instanceof Error
                     ? cause.message
-                    : 'That could not be started. Try again.',
+                    : 'Couldn’t start. Try again.',
                 ),
             });
           }}
@@ -422,14 +416,16 @@ export function PieceScoreScreen() {
           to erase a score that still has usable measures.
         */}
         <SecondaryButton
-          label="Take new photographs instead"
+          label="Retake photos"
           icon={Camera}
-          onPress={() => setShowCamera(true)}
+          onPress={() =>
+            navigation.navigate('Scanner', { attachToPieceId: piece.id })
+          }
           disabled={reread.isPending}
           style={styles.recoveryAction}
         />
         <SecondaryButton
-          label="Choose different images"
+          label="Choose other photos"
           icon={Images}
           onPress={() =>
             navigation.navigate('AddPiece', {
@@ -440,18 +436,6 @@ export function PieceScoreScreen() {
           disabled={reread.isPending}
           style={styles.recoverySecondary}
         />
-        <BottomSheet
-          visible={showCamera}
-          onClose={() => setShowCamera(false)}
-          expand
-          hideCloseButton
-          dragWholeBody
-        >
-          <InlineCameraCapture
-            onCapture={handleCameraCapture}
-            onCancel={() => setShowCamera(false)}
-          />
-        </BottomSheet>
         {/*
           **It said "you can practise it with the metronome", and you cannot.**
           `PieceDetailScreen` gates its practice button on `hasNotation`, and
@@ -464,10 +448,6 @@ export function PieceScoreScreen() {
 
           What is still true, and worth saying, is that the piece is not lost.
         */}
-        <Text variant="metadataSmall" color="textTertiary" style={styles.caveat}>
-          The piece is still in your library, with its title and its tempo.
-          Only the notation is missing.
-        </Text>
         {hasPages ? (
           <ScoreThumbnail source={piece.thumbnail} style={styles.pageWhileReading} />
         ) : null}
@@ -478,42 +458,42 @@ export function PieceScoreScreen() {
   // Both halves exist only when the piece was photographed *and* transcribed.
   // A piece entered by hand has neither, and a toggle between two absences
   // would be the emptiest control in the app (§3 law 10).
+  // Every bar as a cell, for the picker. Cheap and pure — see `barGrid.ts`.
+  const cells = barCells(piece.score, reading?.problemMeasures ?? []);
+  // What the app is willing to say is wrong with the reading, which is the
+  // half the beat check cannot reach. The instrument is this device's, because
+  // a score does not carry one — see `proposals.ts`.
+  const proposals = proposalsFor(piece.score, instrument);
   const showToggle = hasNotation && hasPages;
   const showing: ScoreView = showToggle ? view : hasNotation ? 'notation' : 'original';
+  // The listening rows are drawn and nothing is written between them and the
+  // action rows, so the action rows continue their list. A note about the
+  // reading in between (what was left out, how sure the reader was, an unread
+  // clef) is a break, and the actions start a list of their own after it.
+  const listening = showing === 'notation' && hasNotation && stave !== null;
+  const noteBetween =
+    listening &&
+    Boolean(
+      describeOmissions(stave) ||
+        (reading && !piece.transcriptionAccepted && describeConfidence(reading.confidence)) ||
+        reading?.notes ||
+        !piece.score?.clef,
+    );
+  const continuesList = listening && !noteBetween;
 
   return (
     <ScreenContainer key={showing}>
-      <PageHeader
-        eyebrow={piece.composer}
-        title={piece.title}
-        onBack={goBack}
-        backLabel="Back to piece"
-      />
-
       {/*
-        What a printed part states in its top-left corner.
-
-        The stave draws the clef now, and draws it again wherever the page
-        changes it — so this line is no longer the only thing standing between
-        a reader and the wrong pitch. It still earns its place: it names the
-        metre and the marked tempo, and it says **whether the clef or the metre
-        lasts**, which the stave can only show by being scrolled through.
-        `scoreSummary` holds those rules, where they are tested.
+        The redesign's head (`redesign/PieceScore.dc.html`), the same as the
+        piece's own: a way back in words, then the title. The composer is on
+        the piece, one step back.
       */}
-      {showing === 'notation' && hasNotation ? (
-        <MetadataRow
-          variant="metadataSmall"
-          items={[
-            ...clefSummary(piece.score),
-            ...meterSummary(piece.score),
-            piece.score?.tempo_marking,
-            piece.markedBpm
-              ? formatTempo(piece.markedBpm, piece.score?.tempo_beat_unit)
-              : null,
-          ]}
-          style={styles.scoreMeta}
-        />
-      ) : null}
+      <View style={styles.head}>
+        <BackLink label="Back to the piece" onPress={goBack} />
+        <Text variant="heroTitle" accessibilityRole="header" style={styles.title}>
+          {piece.title}
+        </Text>
+      </View>
 
       {showToggle ? (
         <SegmentedControl
@@ -525,6 +505,55 @@ export function PieceScoreScreen() {
           value={view}
           onChange={setView}
         />
+      ) : null}
+
+      {/* Put actionable reading concerns before playback and practice. A bad
+          bar duration can shift the timing of every bar that follows it. */}
+      {showing === 'notation' && hasNotation &&
+      (reading?.problemMeasures.length || proposals.length) ? (
+        <View style={styles.reviewFirst}>
+          <Text variant="sectionLabel" color="textPrimary">
+            Before you practice
+          </Text>
+          {reading && reading.problemMeasures.length > 0 ? (
+            <Pressable
+              onPress={() =>
+                navigation.navigate('MeasureEdit', {
+                  pieceId: piece.id,
+                  measureNumber: reading.problemMeasures[0],
+                })
+              }
+              accessibilityRole="button"
+              accessibilityLabel={`Fix bar ${reading.problemMeasures[0]}`}
+              style={({ pressed }) => [styles.fixRow, pressed && styles.pressed]}
+            >
+              <Text variant="metadataSmall" color="textSecondary">
+                {describeProblemMeasures(reading.problemMeasures, {
+                  canCheck: hasPages,
+                  concerns: reading.concerns,
+                })}
+              </Text>
+              <Text variant="metadataSmall" color="accentText" style={styles.fixCue}>
+                Fix bar {reading.problemMeasures[0]}
+              </Text>
+            </Pressable>
+          ) : null}
+          {proposals.length > 0 ? (
+            <Pressable
+              onPress={() => navigation.navigate('ProofRead', { pieceId: piece.id })}
+              accessibilityRole="button"
+              accessibilityLabel="Check the reading"
+              style={({ pressed }) => [styles.fixRow, pressed && styles.pressed]}
+            >
+              <Text variant="metadataSmall" color="textSecondary">
+                {proposalsSummary(proposals.length)}
+              </Text>
+              <Text variant="metadataSmall" color="accentText" style={styles.fixCue}>
+                Check
+              </Text>
+            </Pressable>
+          ) : null}
+        </View>
       ) : null}
 
       {!hasNotation && !hasPages ? (
@@ -583,10 +612,50 @@ export function PieceScoreScreen() {
               // instead — which is where a clef belongs on a screen for reading
               // music, and is the obligation `showNoteNames={false}` carries.
               showNoteNames={false}
+              /*
+                **The engraving is the bar picker.** Correcting a bar meant
+                opening a sheet and finding its number in a list of seventy —
+                on a screen already showing every bar, drawn, in order. A
+                musician proofreading a page looks at the bar that is wrong;
+                the way to act on it should be to touch it.
+
+                `open`, not `select`: each bar opens an editor of its own, so
+                it is a button with nothing checked rather than a radio. The
+                record screen's stave is the other case, and the two are
+                announced differently on purpose — see `measurePressRole`.
+              */
+              onMeasurePress={(measureNumber) =>
+                navigation.navigate('MeasureEdit', {
+                  pieceId: piece.id,
+                  measureNumber,
+                })
+              }
+              measurePressRole="open"
+              measurePressLabel={(measureNumber) => `Correct bar ${measureNumber}`}
             />
           )}
           </View>
         </View>
+      ) : null}
+
+      {/*
+        **The affordance said out loud**, because nothing on a stave depicts a
+        tap. A drawn control that does nothing is worse than none at all (§3),
+        and the inverse is nearly as bad: a gesture that works and is invisible
+        is a gesture nobody uses. Left-aligned like every other line on the
+        screen — it was centred, which is the inconsistency §3 law 5 is about.
+
+        It is the only thing under the page now. A row of facts used to sit
+        here — length, clef, metre, the marked tempo — and was removed on
+        2026-09-16: the piece detail screen already states the length and the
+        tempo, and the two things this row could say that a stave cannot, that
+        a clef or a metre *changes* partway down, were not worth a line of
+        small print under every score that has neither.
+      */}
+      {showing === 'notation' && hasNotation && stave ? (
+        <Text variant="metadataSmall" color="textTertiary" style={styles.tapHint}>
+          Tap a bar to fix it
+        </Text>
       ) : null}
 
       {showing === 'notation' && hasNotation && stave ? (
@@ -609,105 +678,50 @@ export function PieceScoreScreen() {
                 setElapsedS(total > 0 ? elapsed : null)
               }
             />
-            <PlaybackSettings
-              score={heard}
-              bars={startable}
-              fromMeasure={listenFrom}
-              onFromMeasureChange={setFromMeasure}
-              bpm={listenBpm}
-              beatUnit={piece.score?.tempo_beat_unit}
-              onBpmChange={(next) => practiceTempo.set(params.pieceId, next)}
-            />
-            {/*
+          </View>
+
+          {/*
+            **Outside the button's block, because the two want opposite
+            widths.** `styles.listen` is `alignSelf: 'flex-start'` so the
+            Listen button hugs its label rather than spanning the screen; the
+            settings under it are rows, and a row that inherits that is one the
+            width of its own text.
+          */}
+          <PlaybackSettings
+            score={heard}
+            bars={startable}
+            fromMeasure={listenFrom}
+            onFromMeasureChange={setFromMeasure}
+            bpm={listenBpm}
+            beatUnit={piece.score?.tempo_beat_unit}
+            onBpmChange={(next) => practiceTempo.set(params.pieceId, next)}
+          />
+
+          {/*
               Only where there is something to skip. A control that is always
               there and does nothing on most pieces teaches a musician to stop
               reading the controls — and it says how many bars, because "skip
               long rests" on a page you have not read yet is not a question
               anybody can answer.
             */}
-            {skippable > 0 ? (
-              <Pressable
-                accessibilityRole="switch"
-                // The ARIA props, not `accessibilityState`: react-native-web
-                // drops `checked` entirely, so the web build would announce a
-                // switch with no on or off. Same reasoning as the metronome
-                // toggle on the record screen.
-                aria-checked={skipRests}
-                accessibilityLabel="Skip long rests"
-                onPress={() => setSkipRests((on) => !on)}
-                style={({ pressed }) => [styles.skipToggle, pressed && styles.pressed]}
-              >
-                {/*
-                  Not gold when on. At 13px the accent is 3.54:1, under the
-                  4.5:1 floor — the record screen learned this and `audit-a11y`
-                  holds the line. The words carry the state; the weight of the
-                  colour says whether the line does anything.
-                */}
-                <Text
-                  variant="metadataSmall"
-                  color={skipRests ? 'textPrimary' : 'textTertiary'}
-                >
-                  {skipRests
-                    ? `Skipping ${skippable} bars of rest`
-                    : `Skip ${skippable} bars of rest`}
-                </Text>
-              </Pressable>
-            ) : null}
-          </View>
+          {skippable > 0 ? (
+            /*
+              A switch row in the same list as "Listen from" and "Listen at",
+              rather than a line of small type under it: it is a listening
+              setting like them, and a third rhythm in one list is what the
+              owner called not "evenly spaced" (2026-09-23).
+            */
+            <ToggleRow
+              label={skipRests ? `Skipping ${skippable} bars of rest` : `Skip ${skippable} bars of rest`}
+              value={skipRests}
+              onChange={setSkipRests}
+            />
+          ) : null}
         </>
       ) : null}
 
       {showing === 'notation' && hasNotation && stave ? (
         <>
-          {/*
-            What the reading is unsure about, in order of how much it matters.
-
-            Bars that don't add up first: that is arithmetic, not an opinion,
-            and it is the failure that corrupts a verdict — `alignment.py`
-            builds its expected timeline from these durations, so one bad bar
-            pushes every bar after it out of step.
-
-            Then what the engraver could not draw, then whatever the model
-            chose to say. Three quiet lines, not three badges: none of them is
-            an alert, and boxing them would make the caveats louder than the
-            music (§3 laws 3 and 6).
-          */}
-          {/*
-            The bars that don't add up are the way in to fixing them.
-
-            Naming a problem the musician cannot act on is the failure this
-            replaces: until now a misread duration meant re-photographing the
-            page or abandoning the piece, on a design whose spec assumed you
-            could fix a bar in ten seconds (intempo-combined.md:447). The line
-            was already here; it just did nothing.
-
-            Tapping opens the first broken bar. One tap for the common case of
-            a single bad bar, and the screen names the rest as you fix them.
-          */}
-          {reading && reading.problemMeasures.length > 0 ? (
-            <Pressable
-              onPress={() =>
-                navigation.navigate('MeasureEdit', {
-                  pieceId: piece.id,
-                  measureNumber: reading.problemMeasures[0],
-                })
-              }
-              accessibilityRole="button"
-              accessibilityLabel={`Fix bar ${reading.problemMeasures[0]}`}
-              style={({ pressed }) => [styles.fixRow, pressed && styles.pressed]}
-            >
-              <Text variant="metadataSmall" color="textSecondary">
-                {describeProblemMeasures(reading.problemMeasures, {
-                  canCheck: hasPages,
-                  concerns: reading.concerns,
-                })}
-              </Text>
-              <Text variant="metadataSmall" color="accentText" style={styles.fixCue}>
-                Fix bar {reading.problemMeasures[0]}
-              </Text>
-            </Pressable>
-          ) : null}
-
           {describeOmissions(stave) ? (
             <Text
               variant="metadataSmall"
@@ -767,17 +781,31 @@ export function PieceScoreScreen() {
             A quiet row, not a second call to action: it is for the rarer case,
             and the flagged bars are what usually needs attention.
           */}
-          {piece.score && piece.score.measures.length > 0 ? (
-            <Pressable
-              onPress={() => setPickingMeasure(true)}
-              accessibilityRole="button"
-              style={({ pressed }) => [styles.secondaryRow, pressed && styles.pressed]}
-            >
-              <Text variant="metadataSmall" color="accentText">
-                Correct another bar
-              </Text>
-            </Pressable>
-          ) : null}
+          {/*
+            **The screen's actions, as a list instead of a pile.** These were
+            three left-aligned accent lines with different margins, stacked
+            under three quiet prose lines of the same size — nothing said which
+            were statements and which were things you could press, and §3 law 5
+            asks for a deliberate vertical system rather than a per-item guess.
+
+            Ruled rows with a chevron each: the same shape the piece screen
+            uses for its destinations, and a chevron means it opens, which
+            these do (§3 — a drawn affordance does the thing it depicts).
+          */}
+          {/*
+            **The same list as the listening rows, not a second one.** It had
+            its own margin and an unruled first row, under a group that closed
+            itself with a bottom rule — two lists, two rhythms, a gap between.
+            Now every row is ruled on top, and the margin is there only when
+            there is no list directly above to continue (`continuesList`).
+          */}
+          <View style={continuesList ? undefined : styles.actions}>
+            {piece.score && piece.score.measures.length > 0 ? (
+              <ScoreAction
+                label="See every bar"
+                onPress={() => setPickingMeasure(true)}
+              />
+            ) : null}
 
           {/*
             Only once something has read one — an unread clef has its own line
@@ -789,17 +817,13 @@ export function PieceScoreScreen() {
             treble, and a bass or cello part goes into tenor for a high
             passage.
           */}
-          {piece.score?.clef ? (
-            <Pressable
-              onPress={() => setPickingClef(true)}
-              accessibilityRole="button"
-              style={({ pressed }) => [styles.secondaryRow, pressed && styles.pressed]}
-            >
-              <Text variant="metadataSmall" color="accentText">
-                Change the clef
-              </Text>
-            </Pressable>
-          ) : null}
+            {piece.score?.clef ? (
+              <ScoreAction
+                label="Change the clef"
+                onPress={() => setPickingClef(true)}
+              />
+            ) : null}
+          </View>
 
           {/*
             The sheet closes on the tap, so this is the only thing that says
@@ -927,8 +951,7 @@ export function PieceScoreScreen() {
             disabled={accept.isPending}
           />
           <Text variant="metadataSmall" color="textTertiary" style={styles.acceptNote}>
-            Confirms the reading and deletes the photograph it came from, which
-            is most of what this piece takes up.
+            Deletes the photo to save space.
           </Text>
           {acceptError ? (
             <Text variant="metadataSmall" color="textSecondary" style={styles.caveat}>
@@ -939,40 +962,62 @@ export function PieceScoreScreen() {
       ) : null}
 
       {/*
-        A plain list, because a bar is found by its number and nothing else.
-        Bars that do not add up are marked, so the sheet doubles as the whole
-        picture of what the reading is unsure about.
+        **A grid, because a bar is found by its number and a *wrong* bar is
+        not.** This was a list of one row per bar, and on a seventy-bar study
+        that meant finding the misread bar required already knowing which one
+        it was. Sixteen cells fit on a screen, and a bar holding two notes
+        where its neighbours hold eight is then visible as a shape, before any
+        check has run on it — which matters because the beat check is blind to
+        two compensating errors and to a bar the reader skipped half of.
+
+        **No verdict colour.** `colors.ts` quarantines that trio to the screen
+        that reports how a take went, and a bar that does not add up is not a
+        performance. The border firms up and the ink goes to full strength,
+        which is the same distinction `PracticeSetup` draws and is legible in
+        both appearances.
+
+        `barGrid.ts` holds the cells and the summary, with tests.
       */}
       <BottomSheet
         visible={pickingMeasure}
         onClose={() => setPickingMeasure(false)}
         title="Which bar?"
       >
+        <Text variant="metadataSmall" color="textTertiary" style={styles.gridNote}>
+          {barGridSummary(cells)}
+        </Text>
         <ScrollView style={styles.measureList}>
-          {(piece.score?.measures ?? []).map((measure) => {
-            const flagged = reading?.problemMeasures.includes(measure.measure_number);
-            return (
+          <View style={styles.grid}>
+            {cells.map((cell) => (
               <Pressable
-                key={measure.measure_number}
+                key={cell.number}
                 onPress={() => {
                   setPickingMeasure(false);
                   navigation.navigate('MeasureEdit', {
                     pieceId: piece.id,
-                    measureNumber: measure.measure_number,
+                    measureNumber: cell.number,
                   });
                 }}
                 accessibilityRole="button"
-                style={({ pressed }) => [styles.measureRow, pressed && styles.pressed]}
+                accessibilityLabel={cell.label}
+                style={({ pressed }) => [
+                  styles.gridCell,
+                  cell.flagged && styles.gridCellFlagged,
+                  pressed && styles.pressed,
+                ]}
               >
-                <Text variant="body">Bar {measure.measure_number}</Text>
-                <Text variant="metadataSmall" color={flagged ? 'textSecondary' : 'textTertiary'}>
-                  {measure.notes.length}{' '}
-                  {measure.notes.length === 1 ? 'note' : 'notes'}
-                  {flagged ? " · doesn't add up" : ''}
+                <Text variant="button" color={cell.flagged ? 'textPrimary' : 'textSecondary'}>
+                  {cell.number}
+                </Text>
+                <Text
+                  variant="metadataSmall"
+                  color={cell.flagged ? 'textSecondary' : 'textTertiary'}
+                >
+                  {cell.notes}
                 </Text>
               </Pressable>
-            );
-          })}
+            ))}
+          </View>
         </ScrollView>
       </BottomSheet>
 
@@ -1036,12 +1081,12 @@ export function PieceScoreScreen() {
 
       <ConfirmDialog
         visible={confirmingAccept}
-        title="Delete the photograph?"
+        title="Delete the photo?"
         // The consequence, not the verb. Naming what survives matters as much
         // as naming what goes: someone who thinks they are deleting the piece
         // will cancel a thing they actually wanted.
-        message={`The notes stay in your library. The photograph of the page is deleted and cannot be recovered — so check the notation above first.`}
-        confirmLabel="Delete photograph"
+        message="The notes stay. The photo can’t be recovered."
+        confirmLabel="Delete photo"
         onConfirm={() => {
           setConfirmingAccept(false);
           setAcceptError(null);
@@ -1060,7 +1105,55 @@ export function PieceScoreScreen() {
   );
 }
 
+/**
+ * One thing this screen can do, as a row.
+ *
+ * **Not a card and not a bare accent line.** The three actions here used to be
+ * left-aligned accent text with per-item margins, sitting among prose caveats
+ * of the same size — so nothing distinguished a statement from a control, and
+ * the block read as leftovers rather than a list (§3 laws 5 and 8). A rule and
+ * a chevron do that work for a pixel each, which is the same call the library's
+ * own rows and the piece screen's destinations make.
+ */
+function ScoreAction({
+  label,
+  divided = true,
+  onPress,
+}: {
+  label: string;
+  divided?: boolean;
+  onPress: () => void;
+}) {
+  return (
+    <Pressable
+      onPress={onPress}
+      accessibilityRole="button"
+      accessibilityLabel={label}
+      style={({ pressed }) => [
+        styles.action,
+        divided && styles.actionRuled,
+        pressed && styles.pressed,
+      ]}
+    >
+      <View style={styles.actionCopy}>
+        <Text variant="rowLabel">{label}</Text>
+      </View>
+      {/* A chevron means it opens, and each of these opens something. */}
+      <TrailingChevron />
+    </Pressable>
+  );
+}
+
 const styles = StyleSheet.create({
+  head: {
+    paddingTop: spacing.md,
+    marginBottom: spacing.lg,
+  },
+  title: {
+    marginTop: spacing.xs,
+    fontSize: 26,
+    lineHeight: 31,
+  },
   /*
     Every tappable thing on this screen acknowledges the touch. These were bare
     `Pressable`s with a static style, so a tap produced no response at all until
@@ -1070,9 +1163,6 @@ const styles = StyleSheet.create({
   */
   pressed: {
     opacity: pressedOpacity,
-  },
-  scoreMeta: {
-    marginTop: spacing.sm,
   },
   /**
    * The paper.
@@ -1094,22 +1184,74 @@ const styles = StyleSheet.create({
   plate: {
     marginTop: spacing.xl,
     backgroundColor: colors.surface,
-    borderWidth: BORDER_WIDTH,
-    borderColor: colors.border,
     paddingVertical: spacing.xl,
     paddingHorizontal: spacing.lg,
-    // Full-bleed to the screen edges: a page with the app's own margin either
-    // side of it reads as a card in a list. Sheet music fills the paper.
-    marginHorizontal: -spacing.lg,
+    /*
+      **It said "full-bleed to the screen edges" and was eight points short on
+      each side.** `ScreenContainer`'s gutter is `SCREEN_GUTTER`, which is
+      `spacing.xl`; this cancelled `spacing.lg`. The result was a bordered
+      white rectangle inset from both edges — which is a card in a list, the
+      exact thing the comment was written to prevent, and what the screen
+      actually looked like.
+
+      Cancelling the real gutter is what `SCREEN_GUTTER` is exported for, and
+      it is how `PieceDetailScreen`'s band has always done it.
+    */
+    marginHorizontal: -SCREEN_GUTTER,
+    /*
+      **Two edges, not four.** A border all the way round a full-bleed element
+      draws two vertical hairlines down the screen edges, which reads as a
+      frame rather than as paper. The sheet's top and bottom edges are the only
+      ones a page on a stand actually has.
+    */
+    borderTopWidth: BORDER_WIDTH,
+    borderBottomWidth: BORDER_WIDTH,
+    borderColor: colors.border,
+  },
+  tapHint: {
+    marginTop: spacing.md,
   },
   caveat: {
     marginTop: spacing.lg,
   },
+  reviewFirst: {
+    marginTop: spacing.xl,
+  },
   fixRow: {
     marginTop: spacing.lg,
+    // **A latent miss in a shared style.** Every row that used this happened to
+    // carry two lines of text, so it cleared the floor by accident; the first
+    // one-line message on it measured 40pt. Justified rather than centred, so
+    // the extra height falls below the text instead of pushing the cue away
+    // from the message it belongs to.
+    minHeight: MIN_TOUCH_TARGET,
+    justifyContent: 'center',
   },
   measureList: {
     maxHeight: 380,
+  },
+  gridNote: {
+    marginBottom: spacing.md,
+  },
+  grid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: spacing.sm,
+  },
+  gridCell: {
+    // Four to a row at 390pt inside the sheet's own padding, and a square, so
+    // the grid reads as a page of bars rather than a table.
+    width: 64,
+    height: 64,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderRadius: radii.sm,
+    borderWidth: BORDER_WIDTH,
+    borderColor: colors.border,
+  },
+  gridCellFlagged: {
+    borderColor: colors.textPrimary,
+    backgroundColor: colors.surfacePressed,
   },
   measureRow: {
     minHeight: 56,
@@ -1133,12 +1275,41 @@ const styles = StyleSheet.create({
   recoverySecondary: {
     marginTop: spacing.sm,
   },
-  secondaryRow: {
-    alignSelf: 'center',
-    minHeight: 44,
-    justifyContent: 'center',
-    marginTop: spacing.md,
+  /**
+   * The two quiet sheet-openers: "Correct another bar" and "Change the clef".
+   *
+   * **Left-aligned, and that is the whole change.** They were `alignSelf:
+   * 'center'`, the only centred controls in an app where every other line
+   * starts at the gutter — so they read as floating rather than as part of the
+   * column (§3 law 5).
+   *
+   * They stay quiet, deliberately. A design review proposed promoting them to
+   * `LinkRow`s with chevrons; that was wrong twice over. Neither opens a
+   * screen — both set local state that raises a `BottomSheet` — so a chevron
+   * would be an affordance that does not do what it depicts. And their
+   * quietness is a decision with its own reasons written above each of them:
+   * the flagged bars are what usually needs attention, and a clef that was
+   * read is usually right.
+   */
+  actions: {
+    marginTop: spacing.xl,
   },
+  action: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.md,
+    paddingVertical: ROW_PADDING_VERTICAL,
+    minHeight: MIN_TOUCH_TARGET,
+  },
+  actionRuled: {
+    borderTopWidth: BORDER_WIDTH,
+    borderTopColor: colors.border,
+  },
+  actionCopy: {
+    flex: 1,
+    minWidth: 0,
+  },
+
   fixCue: {
     marginTop: spacing.xs,
   },

@@ -8,25 +8,25 @@ import {
   PencilLine,
   Trash2,
 } from '../../components/icons';
-import { useMemo, useState } from 'react';
+import { useState } from 'react';
 import { StyleSheet, View } from 'react-native';
-import { useGoBack } from '../../navigation/useGoBack';
 import { ComposerField } from '../../components/pieces/ComposerField';
 
 import { BottomSheet } from '../../components/overlays/BottomSheet';
 import { ConfirmDialog } from '../../components/overlays/ConfirmDialog';
 import { SheetOptionRow } from '../../components/overlays/SheetOptionRow';
 import { ScoreThumbnail } from '../../components/pieces/ScoreThumbnail';
-import { InlineCameraCapture } from '../../components/pieces/InlineCameraCapture';
-import { captureSession } from '../../data/captureSession';
+import { ScoreBand } from '../../components/score/ScoreBand';
+import { PieceLinkRow } from './PieceLinkRow';
+import { PracticeHistory } from './PracticeHistory';
+import { usePieceHistory } from '../../data/hooks/useLatestTake';
 import {
+  BackLink,
   Card,
   EmptyState,
   IconButton,
   Input,
   LoadingState,
-  MetadataRow,
-  PageHeader,
   PrimaryButton,
   SCREEN_GUTTER,
   ScreenContainer,
@@ -39,13 +39,8 @@ import {
   useUpdatePiece,
 } from '../../data/hooks/usePieces';
 import type { Piece } from '../../data/types';
-import { practiceTempo, usePracticeTempos } from '../../data/practiceTempo';
 import { BORDER_WIDTH, colors, spacing } from '../../design';
-import { formatLastPracticed } from '../../lib/format';
-import { formatTempo } from '../../lib/tempo';
-import { scheduleScore, soundingMeasureAt } from '../../lib/score';
 import type { RootNavigation, RootStackParamList } from '../../navigation/types';
-import { ListenButton } from '../../components/score/ListenButton';
 import { loadStateFor } from '../../lib/loadState';
 
 /**
@@ -56,6 +51,9 @@ import { loadStateFor } from '../../lib/loadState';
  * — see the band itself.
  */
 const BANNER_HEIGHT = 116;
+
+/** Room for the opening two systems of the piece, as the prototype draws. */
+const OPENING_HEIGHT = 150;
 
 /**
  * A saved piece.
@@ -74,14 +72,25 @@ const BANNER_HEIGHT = 116;
  */
 export function PieceDetailScreen() {
   const navigation = useNavigation<RootNavigation>();
-  const goBack = useGoBack({ tab: 'Library' });
+  /**
+   * "Back to library" goes to the Library, whatever is under this screen.
+   *
+   * It was `goBack`, which goes to *whatever is under this screen* — and a
+   * piece is opened from its score, its takes and its verdicts as well as from
+   * the shelf. With any of those beneath it, "Back to library" went back to
+   * that screen, whose own "Back to the piece" came here again: the owner
+   * found the loop between a piece, its score and Practice (2026-09-23).
+   * `popTo` unwinds to the tabs and shows the Library, or replaces this screen
+   * with them when it is the only one (a reload on the web).
+   */
+  const goBack = () => navigation.popTo('Tabs', { screen: 'Library' } as never);
   const { params } = useRoute<RouteProp<RootStackParamList, 'PieceDetail'>>();
   const { data: piece, isError } = usePiece(params.pieceId);
+  // **Not part of `load`.** A piece whose history fails to arrive is still a
+  // piece worth opening, and blocking the whole screen on it would trade a
+  // card for the music.
+  const history = usePieceHistory(params.pieceId);
   const load = loadStateFor({ isError, hasData: piece !== undefined });
-
-  // Null when nothing is sounding, so the readout can say how long the piece
-  // is rather than claiming a playhead sits on measure 1.
-  const [measure, setMeasure] = useState<number | null>(null);
 
   const [menuVisible, setMenuVisible] = useState(false);
   const [confirmingDelete, setConfirmingDelete] = useState(false);
@@ -89,7 +98,6 @@ export function PieceDetailScreen() {
   const [draftTitle, setDraftTitle] = useState('');
   const [draftComposer, setDraftComposer] = useState('');
   const [draftMovement, setDraftMovement] = useState('');
-  const [showCamera, setShowCamera] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const updatePiece = useUpdatePiece(params.pieceId);
@@ -138,21 +146,6 @@ export function PieceDetailScreen() {
     }
   }
 
-  // The tempo this piece was last practised at, which is the tempo it should
-  // be heard at — the same value the record screen and Today read.
-  usePracticeTempos();
-  const bpm = piece ? practiceTempo.for(piece.id, piece.markedBpm) : 0;
-
-  // Deterministic and pure, so building it here costs one pass over the notes
-  // and keeps `ListenButton` unaware that anyone is counting measures.
-  const schedule = useMemo(
-    () =>
-      piece?.score && piece.score.measures.length > 0
-        ? scheduleScore(piece.score, bpm)
-        : null,
-    [piece?.score, bpm],
-  );
-
   if (load === 'loading') {
     return (
       <ScreenContainer>
@@ -167,7 +160,6 @@ export function PieceDetailScreen() {
         <EmptyState
           fill
           title="Couldn't open this piece"
-          description="It may have been removed from your library."
           actionLabel="Back"
           onActionPress={goBack}
         />
@@ -175,16 +167,6 @@ export function PieceDetailScreen() {
     );
   }
 
-  /**
-   * Whether this piece has been recorded before.
-   *
-   * One fact, answering two questions: whether the button says "Continue" and
-   * whether there is any history to show. It used to be two — `started` read
-   * `progress > 0`, a field with no backing column that `sources/api.ts` maps
-   * to null, so against the live API every piece said "Start practice" forever,
-   * including one recorded fifty times.
-   */
-  const played = piece.lastPracticedAt !== null;
   const measureCount = piece.score?.measures.length ?? 0;
   const hasNotation = measureCount > 0;
   const hasPages = piece.thumbnail !== null;
@@ -196,22 +178,11 @@ export function PieceDetailScreen() {
   const readingFailed = piece.transcriptionStatus === 'failed';
   const canPractice = hasNotation && !stillReading && !readingFailed;
   const needsNotation = !hasNotation && !hasPages && !stillReading;
-  // Captured by value rather than relying on the closure narrowing `piece`
-  // itself — it's a primitive, not the whole record, so there's nothing to
-  // go stale between this render and the sheet's next capture.
-  const pieceId = piece.id;
-
-  function handleCameraCapture(uri: string) {
-    captureSession.reset({ attachToPieceId: pieceId });
-    captureSession.capture(uri);
-    setShowCamera(false);
-    navigation.navigate('CapturedPages');
-  }
 
   return (
     /*
       **The action is the footer, not a row in the middle of the page.**
-      "Continue practice" is the one thing this screen is for, and §3 law 7 puts
+      "Practice" is the one thing this screen is for, and §3 law 7 puts
       the primary action where a thumb reaches. It used to sit at about a third
       of the way down, inside a card, level with the score band — so the screen
       opened with two things competing to be looked at first.
@@ -220,39 +191,34 @@ export function PieceDetailScreen() {
       footer={
         canPractice ? (
           <PrimaryButton
-            label={played ? 'Continue practice' : 'Start practice'}
+            label="Practice"
             onPress={() => navigation.navigate('Record', { pieceId: piece.id })}
           />
         ) : undefined
       }
     >
-      <PageHeader
-        title={piece.title}
-        onBack={goBack}
-        backLabel="Back to library"
-        action={
+      {/*
+        The redesign's head (`redesign/PieceDetail.dc.html`): a way back in
+        words, the title, and the piece's options as a bare glyph beside it.
+        The composer is no longer written here — the piece is recognised by
+        its title and by the music under it, and the composer is one tap away
+        under Rename.
+      */}
+      <View style={styles.head}>
+        <BackLink label="Back to library" onPress={goBack} />
+        <View style={styles.titleRow}>
+          <Text variant="heroTitle" accessibilityRole="header" style={styles.title}>
+            {piece.title}
+          </Text>
           <IconButton
             icon={MoreVertical}
             label="Piece options"
+            variant="bare"
             onPress={() => setMenuVisible(true)}
+            style={styles.options}
           />
-        }
-      />
-
-      {piece.composer ? (
-        <Text variant="composer" color="textSecondary">
-          {piece.composer}
-        </Text>
-      ) : null}
-      {piece.movement ? (
-        <Text
-          variant="metadataSmall"
-          color="textTertiary"
-          style={styles.movement}
-        >
-          {piece.movement}
-        </Text>
-      ) : null}
+        </View>
+      </View>
 
       {/*
         Correcting the name in place, the same shape `TranscriptionReviewScreen`
@@ -280,7 +246,7 @@ export function PieceDetailScreen() {
             label="Movement"
             value={draftMovement}
             onChangeText={setDraftMovement}
-            placeholder="I. Adagio — optional"
+            placeholder="I. Adagio (optional)"
             autoCapitalize="words"
             style={styles.editField}
           />
@@ -310,17 +276,34 @@ export function PieceDetailScreen() {
 
       {/*
         **A band, not a thumbnail in a box.** Sheet music is this app's visual
-        identity, and the page it was read from is the truest picture of a
-        piece there is. Inside a bordered card it read as an attachment to the
-        piece; edge to edge under the title it reads as the piece. The gutter
-        is cancelled rather than the screen re-laid out, which is what
-        `SCREEN_GUTTER` is exported for.
+        identity, and the opening of the piece is the truest picture of it there
+        is. Inside a bordered card it read as an attachment to the piece; edge
+        to edge under the title it reads as the piece. The gutter is cancelled
+        rather than the screen re-laid out, which is what `SCREEN_GUTTER` is
+        exported for.
 
-        A hairline underneath and nothing else: a page crop is nearly white and
-        the page it sits on is ivory, so without an edge the band dissolves into
-        the background (§3 law 6 — structure from hairlines, not elevation).
+        **The digitised page, not the photograph of it.** This was a crop of
+        what the camera saw — a phone photograph of paper, signed out of a
+        private bucket — and what it showed was a desk, a shadow and whatever
+        the lighting did, which is a picture of the photography rather than of
+        the music. The reading draws, and what it draws is the same music
+        printed rather than photographed. It is also the version everything
+        downstream is measured against, so a glance at it is a glance at what
+        the app will judge the take by.
+
+        The photograph is still one tap away and still every page of it: the
+        score screen's Original view, which is the place to go when the
+        question is "did it read this right".
       */}
-      {hasPages ? (
+      {hasNotation && piece.score ? (
+        <View style={styles.engravedBand}>
+          {/* The opening two systems, where the prototype draws two lines. */}
+          <ScoreBand score={piece.score} viewport={OPENING_HEIGHT} />
+        </View>
+      ) : hasPages ? (
+        // Nothing has been read yet — a scan still in the worker, or a reading
+        // that failed. The photograph is what the app has of this piece, so it
+        // is what the band shows rather than a blank.
         <ScoreThumbnail
           source={piece.thumbnail}
           composer={piece.composer}
@@ -330,75 +313,50 @@ export function PieceDetailScreen() {
       ) : null}
 
       {/*
-        **One line of facts, in place of two cards.** When you last played it,
-        how long it is, and the tempo it will be heard at — typography doing
-        what a box was doing (§3 law 8). The middle item becomes the playhead
-        while something is sounding, so the line changes in one place instead of
-        being replaced.
-      */}
-      <MetadataRow
-        style={styles.facts}
-        items={[
-          played ? formatLastPracticed(piece.lastPracticedAt) : null,
-          measureCount === 0
-            ? null
-            : measure === null
-              ? `${measureCount} ${measureCount === 1 ? 'measure' : 'measures'}`
-              : `Measure ${measure} of ${measureCount}`,
-          // **In the page's own unit.** `bpm` is quarter-note BPM, which is the
-          // clock the score and the analysis run on and not always the number
-          // printed on the music: a 6/8 piece marked dotted-quarter = 60 is 90
-          // here. Saying "90 BPM" beside a Record screen that says 60 is two
-          // numbers for one tempo.
-          hasNotation ? formatTempo(bpm, piece.score?.tempo_beat_unit) : null,
-        ]}
-      />
+        **Nothing under the piece.** This carried the movement, when it was
+        last practised, and — while Listen was sounding — which measure had
+        been reached. Removed whole: on a screen whose subject is one piece,
+        the header already names it and everything below is about practising
+        it, so a line of facts between the two was a caption on a thing the
+        reader is looking at.
 
-      {stillReading ? (
-        <Text variant="metadataSmall" color="textSecondary" style={styles.facts}>
-          Reading the sheet music before practice can begin.
-        </Text>
-      ) : null}
+        The live "Measure 12 of 24" went with it, which is the part worth
+        knowing: Listen no longer reports where it has got to. That readout
+        belongs with the control that starts it rather than in a facts line,
+        if it comes back at all.
+      */}
 
       {/*
-        Hearing the piece belongs with the piece, not with the decision to
-        practise — so it stays in the flow while the footer holds the one
-        action. Choosing a tempo and a starting bar lives on the score screen,
-        where you can see the bars you would be choosing between.
+        No Listen here any more: the redesign puts it on the Record screen's
+        panel, beside the tempo it plays at and the bar it starts from, which is
+        where a musician deciding how to play the piece reaches for it.
       */}
-      {measureCount > 0 ? (
-        <View style={styles.listen}>
-          <ListenButton
-            score={piece.score}
-            bpm={bpm}
-            onProgress={(elapsed, total) =>
-              setMeasure(total > 0 ? soundingMeasureAt(schedule, elapsed) : null)
-            }
-          />
-        </View>
-      ) : null}
+
+      {/*
+        **What happened last time, and how it has gone.** This screen knew
+        nothing about the piece's own past — Today answers that across the
+        library, Insights across thirty days, and the screen a musician opens
+        *because* they are about to play this piece answered neither about it.
+        See `PracticeHistory`, which draws nothing at all for a piece nobody
+        has recorded.
+      */}
+      {history.data ? <PracticeHistory history={history.data} /> : null}
 
       {needsNotation ? (
         <Card style={styles.notationCard}>
           <Text variant="sectionLabel" color="textSecondary">
-            Add sheet music before recording
-          </Text>
-          <Text
-            variant="body"
-            color="textSecondary"
-            style={styles.notationCopy}
-          >
-            InTempo needs the written notes and rests to follow your playing,
-            count long rests, and explain where the tempo changed.
+            Add the sheet music to record
           </Text>
           <PrimaryButton
-            label="Photograph sheet music"
+            label="Photograph it"
             icon={Camera}
-            onPress={() => setShowCamera(true)}
+            onPress={() =>
+              navigation.navigate('Scanner', { attachToPieceId: piece.id })
+            }
             style={styles.notationPrimary}
           />
           <SecondaryButton
-            label="Choose existing images"
+            label="Choose photos"
             icon={Images}
             onPress={() =>
               navigation.navigate('AddPiece', {
@@ -412,84 +370,67 @@ export function PieceDetailScreen() {
       ) : null}
 
       {/*
-        **Ruled rows on the page, not a card.** Two destinations with a label
-        and a line each — the library's own `PieceRow` separates forty of these
-        with a hairline apiece, and a box around two of them groups nothing that
-        the rule between them does not already say (§3 law 3).
+        **Ruled rows on the page, not a card**, each a glyph, a name and one
+        line about what is behind it (`redesign/PieceDetail.dc.html`). Rename is
+        one of them now rather than a line in the options sheet: it is the
+        thing done to a piece most often after a scan, and it was two taps deep.
       */}
-      {hasNotation || hasPages || stillReading || readingFailed ? (
-        <View style={styles.accessRows}>
-            {/*
-              A scan in flight, or one that failed, needs a way back to the
-              screen that says so. Without this the only route to it was the
-              one time the app navigated there itself, right after saving — so
-              backing out of a page being read meant losing sight of it, on a
-              piece that gives no other sign anything is happening.
-            */}
-            {stillReading || readingFailed ? (
-              <SheetOptionRow
-                icon={FileMusic}
-                label={stillReading ? 'Reading this page' : "This page couldn't be read"}
-                description={
-                  stillReading
-                    ? piece.transcriptionStage ?? 'Transcribing the notation.'
-                    : // **Deliberately not `piece.transcriptionError`**, unlike
-                      // the branch above and unlike `PieceScoreScreen`, which
-                      // does print the server's reason. Owner's call,
-                      // 2026-09-04 — `DECISIONS.md`. The cost is stated there:
-                      // a fault on our side reads here as something to fix
-                      // with the camera. Do not "fix" this in passing.
-                      'Photograph it again to try once more.'
-                }
-                divided={false}
-                onPress={() =>
-                  navigation.navigate('PieceScore', { pieceId: piece.id })
-                }
-              />
-            ) : null}
-            {/*
-              Both rows carry this piece's id. They used to push routes that
-              read the shared *scan session* instead, so every piece in the
-              library opened whatever was last photographed — and, because the
-              captured-pages screen has a live "Continue" footer, you could
-              walk from any piece into the transcription flow and save a
-              hardcoded fixture over it.
-            */}
-            {hasNotation && !stillReading && !readingFailed ? (
-              <SheetOptionRow
-                icon={FileMusic}
-                label="Digital score"
-                description="The notes read from the page."
-                divided={false}
-                onPress={() =>
-                  navigation.navigate('PieceScore', {
-                    pieceId: piece.id,
-                    view: 'notation',
-                  })
-                }
-              />
-            ) : null}
-            {/*
-              Absent for a piece typed in by hand: there are no photos it was
-              transcribed from, because it never was. A row promising them
-              would open an empty screen.
-            */}
-            {hasPages ? (
-              <SheetOptionRow
-                icon={Layers}
-                label="Original pages"
-                description="The pages this piece was read from."
-                divided={hasNotation || stillReading || readingFailed}
-                onPress={() =>
-                  navigation.navigate('PieceScore', {
-                    pieceId: piece.id,
-                    view: 'original',
-                  })
-                }
-              />
-          ) : null}
-        </View>
-      ) : null}
+      <View style={styles.accessRows}>
+        {/*
+          A scan in flight, or one that failed, needs a way back to the screen
+          that says so. Without this the only route to it was the one time the
+          app navigated there itself, right after saving.
+        */}
+        {stillReading || readingFailed ? (
+          <PieceLinkRow
+            icon={FileMusic}
+            label={stillReading ? 'Reading the page' : "Couldn't read the page"}
+            description={
+              stillReading
+                ? piece.transcriptionStage ?? null
+                : // **Deliberately not `piece.transcriptionError`**, unlike
+                  // `PieceScoreScreen`, which does print the server's reason.
+                  // Owner's call, 2026-09-04 — `DECISIONS.md`. Do not "fix"
+                  // this in passing.
+                  'Photograph it again'
+            }
+            onPress={() => navigation.navigate('PieceScore', { pieceId: piece.id })}
+          />
+        ) : null}
+        {/*
+          Both rows carry this piece's id. They used to push routes that read
+          the shared *scan session* instead, so every piece in the library
+          opened whatever was last photographed.
+        */}
+        {hasNotation && !stillReading && !readingFailed ? (
+          <PieceLinkRow
+            icon={FileMusic}
+            label="Digital score"
+            onPress={() =>
+              navigation.navigate('PieceScore', { pieceId: piece.id, view: 'notation' })
+            }
+          />
+        ) : null}
+        {/*
+          Absent for a piece typed in by hand: there are no photos it was
+          transcribed from, and a row promising them would open an empty
+          screen.
+        */}
+        {hasPages ? (
+          <PieceLinkRow
+            icon={Layers}
+            label="Original pages"
+            onPress={() =>
+              navigation.navigate('PieceScore', { pieceId: piece.id, view: 'original' })
+            }
+          />
+        ) : null}
+        <PieceLinkRow
+          icon={PencilLine}
+          label="Rename"
+          onPress={() => startEditing(piece)}
+        />
+      </View>
 
       <BottomSheet
         visible={menuVisible}
@@ -497,23 +438,10 @@ export function PieceDetailScreen() {
         title={piece.title}
       >
         <SheetOptionRow
-          icon={PencilLine}
-          label="Rename"
-          description="Correct the title or composer."
-          divided={false}
-          onPress={() => {
-            setMenuVisible(false);
-            startEditing(piece);
-          }}
-        />
-        <SheetOptionRow
           icon={Trash2}
-          label="Remove from library"
-          description={
-            piece.lastPracticedAt
-              ? 'Also removes its practice history and recordings.'
-              : 'Permanently removes this piece from your library.'
-          }
+          divided={false}
+          label="Delete piece"
+          description={piece.lastPracticedAt ? 'And all its takes' : undefined}
           onPress={() => {
             setMenuVisible(false);
             setError(null);
@@ -527,34 +455,18 @@ export function PieceDetailScreen() {
         title="Delete this piece?"
         message={
           piece.lastPracticedAt
-            ? `${piece.title}, its practice history, and its recordings will be permanently deleted.`
-            : `${piece.title} will be permanently deleted from your library.`
+            ? `${piece.title} and all its takes will be deleted.`
+            : `${piece.title} will be deleted.`
         }
         confirmLabel="Delete piece"
         onConfirm={() => void confirmDelete()}
         onCancel={() => setConfirmingDelete(false)}
       />
-
-      <BottomSheet
-        visible={showCamera}
-        onClose={() => setShowCamera(false)}
-        expand
-        hideCloseButton
-        dragWholeBody
-      >
-        <InlineCameraCapture
-          onCapture={handleCameraCapture}
-          onCancel={() => setShowCamera(false)}
-        />
-      </BottomSheet>
     </ScreenContainer>
   );
 }
 
 const styles = StyleSheet.create({
-  movement: {
-    marginTop: spacing.xs,
-  },
   editCard: {
     marginTop: spacing.lg,
   },
@@ -590,18 +502,31 @@ const styles = StyleSheet.create({
     borderBottomWidth: BORDER_WIDTH,
     borderColor: colors.border,
   },
-  facts: {
-    marginTop: spacing.lg,
+  /**
+   * The engraved band takes its height from the music rather than from a
+   * constant.
+   *
+   * A photograph is a rectangle and `BANNER_HEIGHT` crops it to one; a system
+   * is as tall as its notes reach, and forcing it into a fixed band would
+   * either clip a ledger line or leave a strip of empty paper under a sparse
+   * one. The top rule is here because `ScoreBand` draws the paper and the
+   * bottom rule and cannot know it is against a gutter.
+   */
+  engravedBand: {
+    marginTop: spacing.xl,
+    marginHorizontal: -SCREEN_GUTTER,
+    alignSelf: 'stretch',
+    borderTopWidth: BORDER_WIDTH,
+    borderTopColor: colors.border,
   },
+
   listen: {
     marginTop: spacing.lg,
   },
   notationCard: {
     marginTop: spacing.xl,
   },
-  notationCopy: {
-    marginTop: spacing.md,
-  },
+
   notationPrimary: {
     marginTop: spacing.lg,
   },
@@ -609,8 +534,26 @@ const styles = StyleSheet.create({
     marginTop: spacing.md,
   },
   accessRows: {
-    marginTop: spacing['2xl'],
-    borderTopWidth: BORDER_WIDTH,
-    borderTopColor: colors.border,
+    marginTop: 14,
+  },
+  head: {
+    paddingTop: spacing.md,
+  },
+  titleRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: spacing.sm,
+    marginTop: spacing.xs,
+  },
+  title: {
+    flex: 1,
+    fontSize: 26,
+    lineHeight: 31,
+  },
+  // A 44pt target whatever the title does. Not pulled out to the gutter line
+  // as the prototype draws it: this screen's column clips at the gutter on
+  // the web, and a pulled glyph lost ten points of its target to the clip.
+  options: {
+    flexShrink: 0,
   },
 });

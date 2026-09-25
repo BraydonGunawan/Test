@@ -1,17 +1,32 @@
 import { StyleSheet, View } from 'react-native';
 
-import { ChevronRight } from '../../components/icons';
 import { PressableScale } from '../../components/motion';
 import { Text } from '../../components/primitives/Text';
 import type { Piece } from '../../data/types';
-import { BORDER_WIDTH, colors, ICON_SIZE, ICON_STROKE_WIDTH, radii, spacing } from '../../design';
+import {
+  BORDER_WIDTH,
+  colors,
+  MIN_TOUCH_TARGET,
+  radii,
+  spacing,
+} from '../../design';
+import { ROW_PADDING_VERTICAL } from '../../components/rowMetrics';
 import { formatLastPracticedShort, joinMetadata } from '../../lib/format';
+import { TrailingChevron } from '../../components/primitives/TrailingChevron';
 
 export interface PieceRowProps {
   piece: Piece;
   onPress: () => void;
-  /** The last row in a group draws no rule — the group heading below ends it. */
-  last?: boolean;
+  /** The finger landing, before the tap: where the piece starts loading. */
+  onPressIn?: () => void;
+  /**
+   * Hairline above the row. Off on the first of a group — see `rowMetrics`.
+   *
+   * This used to be `last`, ruling the bottom edge. Both conventions draw n−1
+   * rules and look identical in isolation, which is how the app came to carry
+   * both; they only disagree at a group boundary.
+   */
+  divided?: boolean;
 }
 
 /**
@@ -53,13 +68,14 @@ export interface PieceRowProps {
  * the page as a full-bleed band, which is one image for the one piece you
  * asked about, and `PieceScoreScreen` still shows every page.
  */
-export function PieceRow({ piece, onPress, last = false }: PieceRowProps) {
+export function PieceRow({ piece, onPress, onPressIn, divided = false }: PieceRowProps) {
   const age = formatLastPracticedShort(piece.lastPracticedAt);
   const meta = joinMetadata([piece.composer, age]);
 
   return (
     <PressableScale
       onPress={onPress}
+      onPressIn={onPressIn}
       accessibilityRole="button"
       accessibilityLabel={
         piece.composer ? `${piece.title}, ${piece.composer}` : piece.title
@@ -69,7 +85,7 @@ export function PieceRow({ piece, onPress, last = false }: PieceRowProps) {
       activeScale={0.99}
       style={({ pressed }) => [
         styles.row,
-        !last && styles.ruled,
+        divided && styles.ruled,
         pressed && styles.pressed,
       ]}
     >
@@ -94,11 +110,7 @@ export function PieceRow({ piece, onPress, last = false }: PieceRowProps) {
         opens. It is the only mark on the row, and it replaces the thumbnail as
         the thing that tells the eye where one entry ends and the next begins.
       */}
-      <ChevronRight
-        size={ICON_SIZE.md}
-        strokeWidth={ICON_STROKE_WIDTH}
-        color={colors.textTertiary}
-      />
+      <TrailingChevron />
     </PressableScale>
   );
 }
@@ -118,14 +130,15 @@ const styles = StyleSheet.create({
       against the old 67 and gives the composer line room to sit under the
       title rather than on it.
     */
-    paddingVertical: spacing.lg,
+    paddingVertical: ROW_PADDING_VERTICAL,
     paddingHorizontal: spacing.sm,
     marginHorizontal: -spacing.sm,
     borderRadius: radii.sm,
+    minHeight: MIN_TOUCH_TARGET,
   },
   ruled: {
-    borderBottomWidth: BORDER_WIDTH,
-    borderBottomColor: colors.border,
+    borderTopWidth: BORDER_WIDTH,
+    borderTopColor: colors.border,
   },
   pressed: {
     backgroundColor: colors.surfacePressed,
